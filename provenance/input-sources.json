@@ -19,14 +19,8 @@
       "name": "KernelSU",
       "path": "k618/KernelSU",
       "url": "https://github.com/tiann/KernelSU.git",
-      "revision": "0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d",
+      "revision": "fdd2012b811825045f757d6dc502707558f140f7",
       "full_history": true
-    },
-    {
-      "name": "SUSFS",
-      "path": "k618/susfs4ksu",
-      "url": "https://gitlab.com/simonpunk/susfs4ksu.git",
-      "revision": "5e0b2b925865000ca7dce993ecf1d281ee312887"
     },
     {
       "name": "MiCode device",

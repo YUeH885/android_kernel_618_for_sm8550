@@ -39,7 +39,7 @@ bash scripts/run-limited.sh verify
 
 | 检查 | 结果 |
 |:--|:--|
-| 独立上游输入重建 | **通过**：14 个仓库、2 个 vendor 引用、6 个分区、54 个模块哈希（[记录](../provenance/input-validation.json)） |
+| 独立上游输入重建 | **通过**：13 个仓库、2 个 vendor 引用、6 个分区、54 个模块哈希（[记录](../provenance/input-validation.json)） |
 | 源码编译 | **通过**：GKI、249 / 249 SoC 模块、30 / 30 Techpack 组，以及 RPC / EVA、触摸 / THP、CS35L41、ToF 模块 |
 | 最终模块与 ABI | **405 个模块；全部版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误 |
 | 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致；内置层与 boot ramdisk 相同（417 项，只有模块层），INITRAMFS_FORCE 关闭 |

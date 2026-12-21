@@ -10,11 +10,7 @@
     },
     {
       "name": "KernelSU",
-      "revision": "0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d"
-    },
-    {
-      "name": "SUSFS",
-      "revision": "5e0b2b925865000ca7dce993ecf1d281ee312887"
+      "revision": "fdd2012b811825045f757d6dc502707558f140f7"
     },
     {
       "name": "MiCode device",

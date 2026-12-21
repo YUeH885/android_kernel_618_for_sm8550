@@ -30,7 +30,7 @@ bash scripts/run-limited.sh bootstrap --check
 
 ### 输入如何组装
 
-1. 获取下表的 **14 个源码 / 工具链仓库**和 **2 个 vendor 引用**。
+1. 获取下表的 **13 个源码 / 工具链仓库**和 **2 个 vendor 引用**。
 2. 在一加 SoC 基础上应用 [soc-sm8550.patch](../patches/soc-sm8550.patch)，核对目标源码树，再组装 vendor 源码。补丁涉及 **229 个文件**，来源与树哈希见 [soc-baseline.json](../provenance/soc-baseline.json)。
 3. 从两个官方 OTA 提取下表的 **6 个分区**，解包 ramdisk / EROFS，并核对 **54 个选用小米模块**的[单项哈希](../provenance/binary-modules.tsv)。
 
@@ -50,7 +50,7 @@ bash scripts/run-limited.sh bootstrap --check
 | [MiCode ishtar-t-oss](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/16c625d2e63c5c38370f00fdff5e44be217ff6d5) | drivers/input/stmvl53l5：13 Ultra 的 VL53L5 ToF 测距 | [编译](../kernel-6.18/k618_tof.sh)、[6.18 接口适配](../kernel-6.18/k618_tof_fix.py) |
 | [ACK initramfs.c](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/init/initramfs.c) | 内置 initramfs | 内核只内置模块层，并在 bootloader 交来的 ramdisk 之后解包（正常启动或 recovery / TWRP）；[解包顺序](../kernel-6.18/k618_ports.py)、[模块层](../kernel-6.18/k618_irbuild.sh)、[镜像](../kernel-6.18/k618_bootimg.sh) |
 | [ACK CS35L41 / Cirrus DSP](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d) | CS35L41 / Cirrus DSP | [设备功放接口适配](../kernel-6.18/k618_cs35l41_fix.py) |
-| [KernelSU](https://github.com/tiann/KernelSU/tree/0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d) + [SUSFS](https://gitlab.com/simonpunk/susfs4ksu/-/tree/5e0b2b925865000ca7dce993ecf1d281ee312887) | 内建 root 与 SUSFS v2.3.0 | [6.18 集成](../kernel-6.18/k618_gki.sh) |
+| [KernelSU](https://github.com/tiann/KernelSU/tree/fdd2012b811825045f757d6dc502707558f140f7) | 内建官方 KernelSU v3.3.2（不含 SUSFS） | [6.18 集成](../kernel-6.18/k618_gki.sh) |
 | [mkbootimg](https://android.googlesource.com/platform/system/tools/mkbootimg/+/f5c284e8998dd8a085cf027bb518b6c2b84cf744) / [AnyKernel3](https://github.com/osm0sis/AnyKernel3/tree/020dfeccf9d7e962a48400fc94d3e451df92eead) | boot 镜像工具、安装器 | [boot 打包](../kernel-6.18/k618_timg.sh)、[安装脚本](../tools/ak3/anykernel-618.sh) |
 
 **小米 13 / 13 Ultra：** 对照两台手机的官方固件（fuxi OS3.0.309.0.WMCCNXM、ishtar OS3.0.308.0.WMACNXM，比较模块、设备树及原厂显示和相机模块），本树按设备树决定 THP，并支持 13 Ultra 的第二个触摸中断脚。[显示接口](../kernel-6.18/k618_mi_disp.c)对所有面板发送指纹高亮 / AOD 命令，并加入 13 Ultra M1 面板的 DSC 码率控制参数、按亮度段与温度切换的 DBI-BWG / skip-source 命令、26h / 2Fh / BAh 改写、来自 SMEM 的局部高亮校准，以及 13 M3 面板的 DC 调光与 HBM（参数 `msm_drm.m1_dbi`、`m1_gamma`、`m1_lhbm_cal`、`m1_dsc`、`build_id`、`dc_skip`）。[k618_tp_fix.py](../kernel-6.18/k618_tp_fix.py) 加入 13 Ultra 的 `qcom,csiphy-v2.1.2-m1` 相机 PHY 表和 OIS（BU24721、BU24532、RUMBA-S4H、SEM1217S）；只有 `camera.k618_ois_flash_update=1` 时才改写 OIS 芯片固件。另有 PM8008、ToF 及电量计充电节点（[k618_mi_charger.py](../kernel-6.18/k618_mi_charger.py)）。这些固件包只作对照，不是构建输入；以上均未在这两台手机上运行过。

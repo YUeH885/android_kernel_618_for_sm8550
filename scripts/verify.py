@@ -150,11 +150,13 @@ def main():
                      'mismatches': 0, 'without_staged_provider': int(summary[4]),
                      'providers': 'staged modules and vmlinux'}
     config = (build / 'out-gki/.config').read_text()
-    for option in ('CONFIG_KSU=y', 'CONFIG_KSU_SUSFS=y',
+    config_lines = config.splitlines()
+    for option in ('CONFIG_KSU=y',
                    'CONFIG_TCP_CONG_BBR=y', 'CONFIG_TCP_CONG_CUBIC=y',
                    'CONFIG_NET_SCH_FQ=y', 'CONFIG_NET_SCH_FQ_CODEL=y',
                    'CONFIG_DEFAULT_TCP_CONG="cubic"'):
-        check(option in config.splitlines(), f'Missing kernel option {option}')
+        check(option in config_lines, f'Missing kernel option {option}')
+    check('CONFIG_KSU_SUSFS=y' not in config_lines, 'Unexpected CONFIG_KSU_SUSFS=y in official KernelSU build')
     cmdline_items = cmdline.split()
     for argument in ('msm_drm.k618_cont_splash=0',
                      'sysctl.kernel.sched_util_clamp_min_rt_default=0'):

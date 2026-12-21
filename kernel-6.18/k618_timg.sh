@@ -72,7 +72,6 @@ CL="$CL msm_drm.k618_bl_level=${BL_LEVEL:-1200}"
 
 
 [ "${KSU:-1}" = 1 ] && [ "${ALLOW_SHELL:-0}" = 1 ] && CL="$CL kernelsu.allow_shell=1"
-[ "${KSU:-1}" = 1 ] && [ "${KSUD:-1}" != 1 ] && CL="$CL kernelsu.noksud=1"
 # RT tasks' uclamp floor 0, as the vendor's post-boot script sets it: the kernel's default 1024 lets
 # only cpu7 "fit" an RT task and holds its cluster at the top frequency
 CL="$CL sysctl.kernel.sched_util_clamp_min_rt_default=0"

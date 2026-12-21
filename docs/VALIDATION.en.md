@@ -39,7 +39,7 @@ The table records the last complete run (bootstrap, build, `verify` and the QEMU
 
 | Check | Result |
 |:--|:--|
-| Independent upstream reconstruction | **Passed**: 14 repositories, two vendor refs, six partitions and 54 module hashes ([record](../provenance/input-validation.json)) |
+| Independent upstream reconstruction | **Passed**: 13 repositories, two vendor refs, six partitions and 54 module hashes ([record](../provenance/input-validation.json)) |
 | Source compilation | **Passed**: GKI, 249/249 SoC modules, 30/30 Techpack groups, RPC/EVA, touch/THP, CS35L41 and the ToF module |
 | Final modules and ABI | **405 modules; all versioned imports checked against the module or kernel that provides each symbol**; no CRC mismatches or unresolved depmod errors |
 | Embedded-initramfs kernel | vmlinux export CRCs match the base GKI; the built-in layer equals the boot ramdisk (417 entries, module layer only) and INITRAMFS_FORCE is off |

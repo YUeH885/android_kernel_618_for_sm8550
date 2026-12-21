@@ -23,7 +23,7 @@ bash scripts/run-limited.sh build
 
 ## 2 · 核对手机并备份
 
-主要目标为 **小米 13 Pro / nuwa** 和首页指定的配套 ROM。13 / fuxi 与 13 Ultra / ishtar 的适配尚未在这两台手机上运行，测试前在它们上面只使用临时引导。手机需解锁 bootloader；宿主安装 Android platform-tools，手机开启 USB 调试。AnyKernel3 的设备检查已关闭，安装前自行核对：
+主要目标为 **小米 13 Pro / nuwa** 与 **小米 13 / fuxi** 及首页指定的 HyperOS 4 配套 ROM。**13 Ultra / ishtar** 的适配尚未在该机型真机运行，测试前在其上只使用临时引导。手机需解锁 bootloader；宿主安装 Android platform-tools，手机开启 USB 调试。AnyKernel3 的设备检查已关闭，安装前自行核对：
 
 ```bash
 adb shell getprop ro.product.device

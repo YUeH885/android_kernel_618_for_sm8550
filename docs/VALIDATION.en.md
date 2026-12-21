@@ -75,4 +75,4 @@ Defaults should be **6.18.32**, `in_recovery` reading `N` (in a recovery such as
 
 <a id="scope"></a>
 
-Source compilation, static checks, QEMU kernel checks and installer emulation on synthetic partitions pass. Real hardware modes, ROM compatibility, thermals, standby and power use still require phone testing; the 13 / 13 Ultra adaptations, the 13's touch rules and the 42 02 0b panel support have not been run on such units. The 128 MiB emulation fixtures do not establish the phone's physical partition size.
+Source compilation, static checks, QEMU kernel checks and installer emulation on synthetic partitions pass. On **Xiaomi 13 / fuxi** (HyperOS 4 `OS4.0.2.0.XMCCNXM`), live device testing verified boot, display, touch, Wi-Fi, all 4 cameras + dual ROHM BU24721 OIS, 1080p60/4K60 video recording and HEVC playback (0 SMMU faults), and `s2idle` deep sleep. **Xiaomi 13 Ultra / ishtar** and the **42 02 0b** panel have not been run on physical units yet. The 128 MiB emulation fixtures do not establish the phone's physical partition size.

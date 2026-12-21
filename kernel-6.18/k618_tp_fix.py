@@ -5972,6 +5972,100 @@ EDITS += [
      "\t\tcsiphy_dev->is_divisor_32_comp = true;\n"
      "\t\tcsiphy_dev->clk_lane = 0;\n"
      "\t} else if (of_device_is_compatible(soc_info->dev->of_node, \"qcom,csiphy-v2.1.2\")) {\n"),
+    # Xiaomi 5.15 camera userspace (fuxi rear sensors) uses power seq types 13=cam_bob and
+    # 14=cam_bob2 (SENSOR_SEQ_TYPE_MAX=15), whereas 6.12 defines 13=SENSOR_CUSTOM_REG3 and
+    # SENSOR_SEQ_TYPE_MAX=14, causing rear sensor power-up to fail with "Invalid Seq type: 14".
+    ("camera-kernel/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_cmn_header.h",
+     "\tSENSOR_VANA1,\n"
+     "\tSENSOR_CUSTOM_REG3,\n"
+     "\tSENSOR_SEQ_TYPE_MAX,\n",
+     "\tSENSOR_VANA1,\n"
+     "\tSENSOR_BOB,\n"
+     "\tSENSOR_BOB2,\n"
+     "\tSENSOR_SEQ_TYPE_MAX,\n"),
+    ("camera-kernel/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c",
+     "\t\tcase SENSOR_CUSTOM_REG3:\n"
+     "\t\t\tfor (j = 0; j < num_vreg; j++) {\n\n"
+     "\t\t\t\tif (!strcmp(soc_info->rgltr_name[j],\n"
+     "\t\t\t\t\t\"cam_v_custom3\")) {\n"
+     "\t\t\t\t\tCAM_DBG(CAM_SENSOR_UTIL,\n"
+     "\t\t\t\t\t\t\"i:%d j:%d cam_vcustom3\", i, j);\n"
+     "\t\t\t\t\tpower_setting[i].seq_val = j;\n\n"
+     "\t\t\t\t\tif (VALIDATE_VOLTAGE(\n"
+     "\t\t\t\t\t\tsoc_info->rgltr_min_volt[j],\n"
+     "\t\t\t\t\t\tsoc_info->rgltr_max_volt[j],\n"
+     "\t\t\t\t\t\tpower_setting[i].config_val))\n"
+     "\t\t\t\t\t\tpower_setting[i].valid_config = true;\n\n"
+     "\t\t\t\t\tbreak;\n"
+     "\t\t\t\t}\n"
+     "\t\t\t}\n"
+     "\t\t\tif (j == num_vreg)\n"
+     "\t\t\t\tpower_setting[i].seq_val = INVALID_VREG;\n"
+     "\t\t\tbreak;\n",
+     "\t\tcase SENSOR_BOB:\n"
+     "\t\t\tfor (j = 0; j < num_vreg; j++) {\n\n"
+     "\t\t\t\tif (!strcmp(soc_info->rgltr_name[j],\n"
+     "\t\t\t\t\t\"cam_bob\")) {\n"
+     "\t\t\t\t\tCAM_DBG(CAM_SENSOR_UTIL,\n"
+     "\t\t\t\t\t\t\"bob i:%d j:%d cam_bob\", i, j);\n"
+     "\t\t\t\t\tpower_setting[i].seq_val = j;\n\n"
+     "\t\t\t\t\tif (VALIDATE_VOLTAGE(\n"
+     "\t\t\t\t\t\tsoc_info->rgltr_min_volt[j],\n"
+     "\t\t\t\t\t\tsoc_info->rgltr_max_volt[j],\n"
+     "\t\t\t\t\t\tpower_setting[i].config_val))\n"
+     "\t\t\t\t\t\tpower_setting[i].valid_config = true;\n\n"
+     "\t\t\t\t\tbreak;\n"
+     "\t\t\t\t}\n"
+     "\t\t\t}\n"
+     "\t\t\tif (j == num_vreg)\n"
+     "\t\t\t\tpower_setting[i].seq_val = INVALID_VREG;\n"
+     "\t\t\tbreak;\n"
+     "\t\tcase SENSOR_BOB2:\n"
+     "\t\t\tfor (j = 0; j < num_vreg; j++) {\n\n"
+     "\t\t\t\tif (!strcmp(soc_info->rgltr_name[j],\n"
+     "\t\t\t\t\t\"cam_bob2\")) {\n"
+     "\t\t\t\t\tCAM_DBG(CAM_SENSOR_UTIL,\n"
+     "\t\t\t\t\t\t\"bob2 i:%d j:%d cam_bob2\", i, j);\n"
+     "\t\t\t\t\tpower_setting[i].seq_val = j;\n\n"
+     "\t\t\t\t\tif (VALIDATE_VOLTAGE(\n"
+     "\t\t\t\t\t\tsoc_info->rgltr_min_volt[j],\n"
+     "\t\t\t\t\t\tsoc_info->rgltr_max_volt[j],\n"
+     "\t\t\t\t\t\tpower_setting[i].config_val))\n"
+     "\t\t\t\t\t\tpower_setting[i].valid_config = true;\n\n"
+     "\t\t\t\t\tbreak;\n"
+     "\t\t\t\t}\n"
+     "\t\t\t}\n"
+     "\t\t\tif (j == num_vreg)\n"
+     "\t\t\t\tpower_setting[i].seq_val = INVALID_VREG;\n"
+     "\t\t\tbreak;\n"),
+    ("camera-kernel/drivers/cam_sensor_module/cam_sensor_utils/cam_sensor_util.c",
+     "\t\tcase SENSOR_CUSTOM_REG2:\n"
+     "\t\tcase SENSOR_CUSTOM_REG3:\n",
+     "\t\tcase SENSOR_CUSTOM_REG2:\n"
+     "\t\tcase SENSOR_BOB:\n"
+     "\t\tcase SENSOR_BOB2:\n"),
+    # 6.12 overwrites `val` with ALIGNUP(stride, 16) before writing image_cfg_2, whereas 5.15
+    # (and cam_vfe_bus_ver3_config_wm right above it) writes the unaligned `stride` and only uses
+    # ALIGNUP(stride, 16) for the debug warning. Video-mode FD (port 0x3004, NV21 852x480,
+    # stride 852, size 614400) overruns end_addr by 2 KiB and triggers an SMMU page fault on
+    # frame 1 when image_cfg_2 is rounded up to 864.
+    ("camera-kernel/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_bus/cam_vfe_bus_ver3.c",
+     "\t\tval = stride;\n"
+     "\t\tCAM_DBG(CAM_ISP, \"VFE:%u io config stride val %u wm config stride: %u\",\n"
+     "\t\t\tbus_priv->common_data.core_index, val, cfg->stride);\n"
+     "\t\tval = ALIGNUP(val, 16);\n"
+     "\t\tif (val != stride)\n"
+     "\t\t\tCAM_DBG(CAM_ISP, \"VFE:%u Warning unaligned stride %u expected %u\",\n"
+     "\t\t\t\tbus_priv->common_data.core_index, stride, val);\n\n"
+     "\t\tif (cfg->stride != 0)\n"
+     "\t\t\tval = cfg->stride;\n",
+     "\t\tval = ALIGNUP(stride, 16);\n"
+     "\t\tCAM_DBG(CAM_ISP, \"VFE:%u io config stride val %u wm config stride: %u\",\n"
+     "\t\t\tbus_priv->common_data.core_index, stride, cfg->stride);\n"
+     "\t\tif (val != stride)\n"
+     "\t\t\tCAM_DBG(CAM_ISP, \"VFE:%u Warning unaligned stride %u expected %u\",\n"
+     "\t\t\t\tbus_priv->common_data.core_index, stride, val);\n\n"
+     "\t\tval = (cfg->stride != 0) ? cfg->stride : stride;\n"),
 ]
 
 

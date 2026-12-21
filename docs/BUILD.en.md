@@ -23,7 +23,7 @@ After `BUILD AND PACKAGE VALIDATION PASSED`, follow [VALIDATION](VALIDATION.en.m
 
 ## 2 · Identify the phone and back up boot
 
-The main target is the **Xiaomi 13 Pro / nuwa** with the ROM specified on the home page. The 13 / fuxi and 13 Ultra / ishtar adaptations have not been run on those phones yet; use only temporary boot on them until they are tested. The bootloader must be unlocked. Install Android platform-tools on the host and enable USB debugging. AnyKernel3 device checks are disabled, so check before installation:
+The main targets are **Xiaomi 13 Pro / nuwa** and **Xiaomi 13 / fuxi** with the HyperOS 4 ROMs specified on the home page. The **13 Ultra / ishtar** adaptation has not been run on that phone yet; use only temporary boot on `ishtar` until it is tested. The bootloader must be unlocked. Install Android platform-tools on the host and enable USB debugging. AnyKernel3 device checks are disabled, so check before installation:
 
 ```bash
 adb shell getprop ro.product.device

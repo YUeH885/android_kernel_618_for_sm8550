@@ -49,10 +49,6 @@
       "revision": "a04f70c5179f23eff11c58cb480acee4afb1334b"
     },
     {
-      "name": "LZ4",
-      "revision": "83376b665fe6742171407350bb51e963215d6088"
-    },
-    {
       "name": "mkbootimg",
       "revision": "f5c284e8998dd8a085cf027bb518b6c2b84cf744"
     },

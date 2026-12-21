@@ -50,15 +50,16 @@ if ! grep -q 'k618: the old netlink checks' $SE; then
 fi
 
 
-# "walt" as a governor name: the bootloader's command line sets cpufreq.default_governor=performance
-# (the phone boots at full speed) and the vendor's post-boot script then writes "walt" into every
-# policy's scaling_governor, which 6.18 without WALT refuses, so the CPUs would stay at full speed.
-# k618_sched.py builds schedutilmium in (this project's cpufreq governor, first written for the
-# phone's 5.15 kernel, with the values its tuning module wrote there), makes "walt" select it, keeps
-# EAS on with it (cpufreq.walt_governor=schedutil on the command line: schedutil instead), and takes
-# out the older "walt -> schedutil" edit of find_governor() where an earlier build left it. Before
-# gki_defconfig: it adds two Kconfig options (default y).
-python3 -I $K618_DIR/k618_sched.py $W/common || exit 1
+# Vendor post-boot scripts write "walt" into every policy's scaling_governor after booting with
+# cpufreq.default_governor=performance. Map "walt" to stock schedutil when no "walt" governor is
+# registered so CPUs scale normally under native EAS without custom governor code.
+CF=$W/common/drivers/cpufreq/cpufreq.c
+if ! grep -q 'k618: "walt" maps to schedutil' $CF; then
+	perl -0pi -e 's|(static struct cpufreq_governor \*get_governor\(const char \*str_governor\)\n\{\n\tstruct cpufreq_governor \*t;\n\n\tmutex_lock\(&cpufreq_governor_mutex\);\n\tt = find_governor\(str_governor\);\n)(\tif \(!t\)\n\t\tgoto unlock;\n)|$1\t/* k618: "walt" maps to schedutil while no walt governor is registered */\n\tif (!t && !strncasecmp(str_governor, "walt", CPUFREQ_NAME_LEN))\n\t\tt = find_governor("schedutil");\n$2|' $CF
+	grep -q 'k618: "walt" maps to schedutil' $CF \
+		&& echo 'k618_gki: "walt" cpufreq governor mapped to schedutil' \
+		|| { echo "k618_gki: could not edit $CF"; exit 1; }
+fi
 
 
 IO=$W/common/drivers/iommu/iommu.c
@@ -158,7 +159,6 @@ grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig || { echo "k618_gki
 
 
 python3 -I $K618_DIR/k618_ports.py $W/common || exit 1
-python3 -I $K618_DIR/k618_memory.py $W/common || exit 1
 $M gki_defconfig > $O/../gki-config.log 2>&1
 # The modules the phone's second stage loads that are the kernel's own, not a vendor's: MTD (whose
 # block2mtd + mtdoops pair is the ROM's own kernel-oops area on the `oops` partition, with
@@ -184,16 +184,7 @@ $W/common/scripts/config --file $O/.config --set-val LOG_BUF_SHIFT 17
 # nothing at all -- 219 modules "loaded" in 31 ms. Off here, so the test images can load a module
 # in a process of its own; it changes nothing else (the kernel itself calls no helper on this boot).
 $W/common/scripts/config --file $O/.config -d STATIC_USERMODEHELPER
-# zram compresses with lz4 by default (HyperOS writes no algorithm, the 13 Pro's post_boot only on
-# low-RAM devices): k618_ports.py's zram_tiered adds zstd for the pages that stay cold. Only zram.ko
-# reads this option, a module this build makes, so the KMI is not touched.
-$W/common/scripts/config --file $O/.config -d ZRAM_DEF_COMP_LZORLE -e ZRAM_DEF_COMP_LZ4
-# Existing upstream capabilities: defer idle KFENCE sampling and retain tmpfs xattrs.
-$W/common/scripts/config --file $O/.config -e KFENCE_DEFERRABLE -e TMPFS_XATTR
 $M olddefconfig >> $O/../gki-config.log 2>&1
-grep -q '^CONFIG_ZRAM_DEF_COMP="lz4"' $O/.config || echo "k618_gki: CONFIG_ZRAM_DEF_COMP is not lz4"
-for c in KFENCE_DEFERRABLE TMPFS_XATTR; do grep -q "^CONFIG_$c=y" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
-for c in CPU_FREQ_GOV_SUGOV_EXT CPUFREQ_TESTBENCH; do grep -q "^CONFIG_$c=y" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
 grep -q '^# CONFIG_STATIC_USERMODEHELPER is not set' $O/.config || echo "k618_gki: STATIC_USERMODEHELPER did not take"
 for c in $GKI_MODS; do grep -q "^CONFIG_$c=m" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
 grep -q '^CONFIG_KSU=y' $O/.config || echo "k618_gki: CONFIG_KSU did not take"

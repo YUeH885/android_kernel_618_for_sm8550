@@ -11,6 +11,6 @@ esac
 case "$BUILD_ROOT$PROJECT_ROOT" in *[[:space:]]*) echo 'Legacy build scripts require paths without whitespace.' >&2; return 2 2>/dev/null || exit 2;; esac
 export PROJECT_ROOT BUILD_ROOT
 export NB="$BUILD_ROOT" K618="$BUILD_ROOT/k618"
-export MKB="$BUILD_ROOT/home/mkbootimg" LZ4_DEV="$BUILD_ROOT/lz4-dev"
+export MKB="$BUILD_ROOT/home/mkbootimg"
 export AK3_SOURCE="$BUILD_ROOT/AnyKernel3"
 export KBUILD_GENDWARFKSYMS_STABLE=1

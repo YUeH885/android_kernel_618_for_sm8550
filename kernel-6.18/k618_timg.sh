@@ -43,21 +43,22 @@ PO="$PO deny_panic_ms=0 deny_wait_ms=0"
 [ -n "${RET_WATCH:-}" ] && PO="$PO ret_watch=$RET_WATCH${RET_WATCH_AT_MS:+ ret_watch_at_ms=$RET_WATCH_AT_MS}${RET_WATCH_MAX:+ ret_watch_max=$RET_WATCH_MAX}${DRM_DBG_MASK:+ drm_dbg_mask=$DRM_DBG_MASK}${DRM_DBG_FRAMES:+ drm_dbg_frames=$DRM_DBG_FRAMES}${DRM_DBG_WINDOWS:+ drm_dbg_windows=$DRM_DBG_WINDOWS}"
 
 
-PO="$PO log_part=rawdump log_from=metadata log_start_ms=${LOG_START_MS:-300} log_poll_ms=${LOG_POLL_MS:-20}"
-PO="$PO log_every_ms=${LOG_EVERY_MS:-2000}"
-PO="$PO log_slot_kb=4096 log_buf_kb=4096"
-
-
-PO="$PO log_ring_kb=${LOG_RING_KB:-131072} log_ring_ms=${LOG_RING_MS:-20} log_ring_keep_kb=${LOG_RING_KEEP_KB:-32768}"
-PO="$PO log_ring_skip=${LOG_RING_SKIP:-xiaomi_touch_dev_open,set_src_clk_h8_,qesdsys}"
-PO="$PO log_ring_batch=${LOG_RING_BATCH:-24} log_stall_ms=${LOG_STALL_MS:-5000}"
+if [ "${DEBUG_LOG:-0}" = 1 ]; then
+	PO="$PO log_part=rawdump log_from=metadata log_start_ms=${LOG_START_MS:-300} log_poll_ms=${LOG_POLL_MS:-20}"
+	PO="$PO log_every_ms=${LOG_EVERY_MS:-2000}"
+	PO="$PO log_slot_kb=4096 log_buf_kb=4096"
+	PO="$PO log_ring_kb=${LOG_RING_KB:-131072} log_ring_ms=${LOG_RING_MS:-20} log_ring_keep_kb=${LOG_RING_KEEP_KB:-32768}"
+	PO="$PO log_ring_skip=${LOG_RING_SKIP:-xiaomi_touch_dev_open,set_src_clk_h8_,qesdsys}"
+	PO="$PO log_ring_batch=${LOG_RING_BATCH:-24} log_stall_ms=${LOG_STALL_MS:-5000}"
+fi
 
 
 PS="${PANICSIG_OPTS:-mode=0 kind_ms=0 context_ms=0 restart_ms=0}"
 PO="$PO;k618_panicsig $PS"
 
 
-CL="${CMDLINE:-log_buf_len=16M sysctl.kernel.panic_on_oops=0 printk.devkmsg=on sysctl.kernel.printk=1 panic=5}"
+DEFAULT_LOG_BUF=$([ "${DEBUG_LOG:-0}" = 1 ] && echo 16M || echo 2M)
+CL="${CMDLINE:-log_buf_len=$DEFAULT_LOG_BUF sysctl.kernel.panic_on_oops=0 printk.devkmsg=on sysctl.kernel.printk=1 panic=5}"
 [ "${ICE:-1}" = 0 ] && CL="$CL qcom_ice.k618_ufs_ice=0"
 
 
@@ -70,7 +71,7 @@ CL="$CL msm_drm.k618_cont_splash=${CONT_SPLASH:-0}"
 CL="$CL msm_drm.k618_bl_level=${BL_LEVEL:-1200}"
 
 
-[ "${KSU:-1}" = 1 ] && CL="$CL kernelsu.allow_shell=1"
+[ "${KSU:-1}" = 1 ] && [ "${ALLOW_SHELL:-0}" = 1 ] && CL="$CL kernelsu.allow_shell=1"
 [ "${KSU:-1}" = 1 ] && [ "${KSUD:-1}" != 1 ] && CL="$CL kernelsu.noksud=1"
 # RT tasks' uclamp floor 0, as the vendor's post-boot script sets it: the kernel's default 1024 lets
 # only cpu7 "fit" an RT task and holds its cluster at the top frequency
@@ -78,7 +79,6 @@ CL="$CL sysctl.kernel.sched_util_clamp_min_rt_default=0"
 
 
 CL="$CL android_arch_task_struct_size=1024 sched_proxy_exec=0 erofs.reserved_pages=64 restrict_cma_redirect=false"
-CL="$CL trace_buf_size=8K rcu_nocbs=all rcutree.enable_rcu_lazy=1"
 
 
 [ -n "${STALL:-}" ] && CL="$CL sysctl.kernel.hung_task_timeout_secs=8 sysctl.kernel.hung_task_all_cpu_backtrace=1 watchdog_thresh=4 softlockup_all_cpu_backtrace=1 hardlockup_all_cpu_backtrace=1 workqueue.watchdog_thresh=8"
@@ -92,9 +92,6 @@ MI=
 # SUSPEND_TEST=1 (QEMU only, never for the phone): a module that asks for a suspend 1 s after it
 # loads, to see the watch fire and pm_suspend() come back refused on a boot with no user space
 [ -n "${SUSPEND_TEST:-}" ] && { EX="$EX $D/k618_suspendtest.c"; MI="$MI k618_suspendtest"; }
-# ZRAM_TEST=1 (QEMU only, never for the phone): writes 16 MB through zram0, has two rounds of
-# k618_ports.py's cold tier run and reads every page back (k618_zramtest.c)
-[ -n "${ZRAM_TEST:-}" ] && { EX="$EX $D/k618_zramtest.c"; MI="$MI k618_zramtest"; }
 if [ "${STAGE2:-0}" != 0 ]; then
 	# STAGE2=1 is the phone's whole second-stage order; STAGE2=<file> a list of our own (one .ko
 	# name per line), for trying a subsystem at a time -- which is the safer way round, because
@@ -180,30 +177,6 @@ fi
 if [ -n "$BA" ] && [ "${MIPOWER:-1}" != 0 ]; then
 	EX="$EX $D/k618_mi_power.c=mi_power"; BO="$BO mi_power"
 	echo "mipower: mi_power into the batch"
-fi
-# PLACE=1 (default on with the batch): k618_place (k618_place.c) -- the kernel's own EAS keeps
-# placing tasks, with four changes around it and the CPU energy model taken from measured power
-# (k618_place_em.py): RT tasks little cores first and never onto a CPU running a draw thread (the
-# top-app main thread or RenderThread), a draw thread waiting 2 ms pulled to an idle CPU of its
-# cluster, EEVDF 1 ms slices for draw threads, no sync hint from a middle / prime waker for a task that
-# fits a little core. Each part is a parameter of /sys/module/k618_place/parameters (rt pull slice sync
-# em ...; "state" says what each did, "em_table" shows every OPP); MODOPTS="k618_place em=0" etc. starts
-# with a part off. The restricted hooks it takes cannot come out again, so it never unloads. In the
-# batch after MADRID's modules (cameramsger's newidle hook is the other one of its two slots) and after
-# cpufreq is up (the energy model it replaces has to exist; it retries for 120 s otherwise). It
-# includes kernel/sched/sched.h, so it is built with the Image's own tree every time (EXTRA does).
-if [ -n "$BA" ] && [ "${PLACE:-1}" != 0 ]; then
-	EX="$EX $D/k618_place.c"; BO="$BO k618_place"
-	echo "place: k618_place into the batch"
-fi
-# PLACE_TEST=1 (QEMU only, never for the phone; run with QEMU_SMP=8): k618_place_test right after
-# k618_place -- three energy-model domains like the phone's, then the model swap and its way back, the
-# slices, both pull paths and the RT placement are checked (k618_place_test.c); the batch takes ~15 s
-# longer. Results: "k618_place_test: PASS ..." / "FAIL ..." and "N passed, M failed".
-if [ -n "$BA" ] && [ -n "${PLACE_TEST:-}" ]; then
-	[ -n "${PLACE:-1}" ] && [ "${PLACE:-1}" != 0 ] || { echo "PLACE_TEST needs PLACE"; exit 1; }
-	EX="$EX $D/k618_place_test.c"; BO="$BO k618_place_test"
-	echo "place_test: k618_place_test after it (QEMU only)"
 fi
 
 

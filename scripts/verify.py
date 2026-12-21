@@ -56,14 +56,6 @@ def main():
         check(archive.read('Image') == kernel, 'AK3 kernel differs from boot.img')
         check(archive.read('ramdisk-new.cpio.lz4') == ramdisk, 'AK3 ramdisk differs from boot.img')
         check(archive.read('anykernel.sh') == (project / 'tools/ak3/anykernel-618.sh').read_bytes(), 'AK3 installer differs')
-    with zipfile.ZipFile(dist / 'nuwa-618-v5.zip') as archive:
-        check(archive.testzip() is None and 'module.prop' in archive.namelist(), 'Invalid tuning-module zip')
-        expected = {str(p.relative_to(project / 'module/nuwa-618')): p.read_bytes()
-                    for p in (project / 'module/nuwa-618').rglob('*') if p.is_file()}
-        installed = {name for name in archive.namelist() if not name.endswith('/')}
-        check(installed == set(expected), 'Tuning-module file list differs from source')
-        for name, value in expected.items():
-            check(archive.read(name) == value, 'Tuning-module source mismatch: ' + name)
     raw = subprocess.run(['lz4', '-dcq'], input=ramdisk, stdout=subprocess.PIPE, check=True).stdout
     files = cpio_files(raw)
     # The boot ramdisk is the project's module layer only; the device's own ramdisks (vendor_boot,
@@ -96,8 +88,8 @@ def main():
     device_modules = ['qcom-i2c-pmic.ko', 'qcom_pm8008-regulator.ko', 'stmvl53l5.ko']
     missing_devices = [m for m in device_modules if m not in modules or m not in batch_list]
     check(not missing_devices, 'Device driver modules missing from the batch: ' + ', '.join(missing_devices))
-    # Modules built from the project's sources into the batch (k618_timg.sh MIPOWER=1, PLACE=1).
-    project_modules = ['mi_power.ko', 'k618_place.ko']
+    # Modules built from the project's sources into the batch (k618_timg.sh MIPOWER=1).
+    project_modules = ['mi_power.ko']
     missing_project = [m for m in project_modules if m not in modules or m not in batch_list]
     check(not missing_project, 'Project modules missing from the batch: ' + ', '.join(missing_project))
     # Use the original port's ELF decoder, but enforce failure instead of merely reporting.
@@ -158,31 +150,21 @@ def main():
                      'mismatches': 0, 'without_staged_provider': int(summary[4]),
                      'providers': 'staged modules and vmlinux'}
     config = (build / 'out-gki/.config').read_text()
-    for option in ('CONFIG_KSU=y', 'CONFIG_KSU_SUSFS=y', 'CONFIG_ZRAM_DEF_COMP="lz4"',
-                   'CONFIG_KFENCE_DEFERRABLE=y', 'CONFIG_TMPFS_XATTR=y',
-                   'CONFIG_CPU_FREQ_GOV_SUGOV_EXT=y',
-                   'CONFIG_RCU_LAZY=y', 'CONFIG_RCU_NOCB_CPU=y',
+    for option in ('CONFIG_KSU=y', 'CONFIG_KSU_SUSFS=y',
                    'CONFIG_TCP_CONG_BBR=y', 'CONFIG_TCP_CONG_CUBIC=y',
                    'CONFIG_NET_SCH_FQ=y', 'CONFIG_NET_SCH_FQ_CODEL=y',
                    'CONFIG_DEFAULT_TCP_CONG="cubic"'):
         check(option in config.splitlines(), f'Missing kernel option {option}')
-    for argument in ('trace_buf_size=8K', 'rcu_nocbs=all', 'rcutree.enable_rcu_lazy=1'):
-        check(argument in cmdline.split(), f'Missing boot argument {argument}')
+    cmdline_items = cmdline.split()
+    for argument in ('msm_drm.k618_cont_splash=0',
+                     'sysctl.kernel.sched_util_clamp_min_rt_default=0'):
+        check(argument in cmdline_items, f'Missing boot argument {argument}')
+    check('kernelsu.allow_shell=1' not in cmdline_items,
+          'Unexpected debug argument kernelsu.allow_shell=1 in release cmdline')
     source = build / 'ws/common'
     feature_checks = {
-        'kfence_deferrable': 'CONFIG_KFENCE_DEFERRABLE=y' in config.splitlines(),
-        'tmpfs_xattr': 'CONFIG_TMPFS_XATTR=y' in config.splitlines(),
-        'trace_initial_8k': 'trace_buf_size=8K' in cmdline.split(),
-        'lazy_rcu_offload': all(x in cmdline.split() for x in ('rcu_nocbs=all', 'rcutree.enable_rcu_lazy=1')),
-        'zram_candidate_slab': 'k618_pp_slab' in (source/'drivers/block/zram/zram_drv.c').read_text(),
-        'dm_bufio_budget': 'k618_bufio_budget' in (source/'drivers/md/dm-bufio.c').read_text(),
-        'setting_trial_guard': (project/'module/nuwa-618/trial-guard.sh').is_file(),
         'initramfs_last': 'k618 initramfs_last' in (source/'init/initramfs.c').read_text(),
-        'schedutilmium_walt': ((source/'kernel/sched/cpufreq_sugov_ext.c').is_file() and
-                               'k618: "walt" is schedutilmium' in (source/'drivers/cpufreq/cpufreq.c').read_text()),
-        'look_around': 'k618 port look_around' in (source/'mm/vmscan.c').read_text(),
-        'kswapd_mid': 'k618 port kswapd_mid' in (source/'mm/vmscan.c').read_text(),
-        'kcompressd': 'k618 port kcompressd' in (source/'mm/page_io.c').read_text(),
+        'walt_schedutil_compat': 'k618: "walt" maps to schedutil' in (source/'drivers/cpufreq/cpufreq.c').read_text(),
     }
     check(all(feature_checks.values()), 'Missing configured source feature: ' + str(feature_checks))
     report = {

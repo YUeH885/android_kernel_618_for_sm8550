@@ -106,12 +106,6 @@
       ]
     },
     {
-      "name": "LZ4",
-      "path": "lz4-dev",
-      "url": "https://github.com/lz4/lz4.git",
-      "revision": "83376b665fe6742171407350bb51e963215d6088"
-    },
-    {
       "name": "mkbootimg",
       "path": "home/mkbootimg",
       "url": "https://android.googlesource.com/platform/system/tools/mkbootimg",

@@ -39,7 +39,7 @@ split_boot;
 
 
 k618_cmdline="
-log_buf_len=16M
+log_buf_len=2M
 sysctl.kernel.panic_on_oops=0
 printk.devkmsg=on
 sysctl.kernel.printk=1
@@ -47,15 +47,11 @@ panic=5
 initcall_blacklist=qcom_geni_serial_init
 msm_drm.k618_cont_splash=0
 msm_drm.k618_bl_level=1200
-kernelsu.allow_shell=1
 sysctl.kernel.sched_util_clamp_min_rt_default=0
 android_arch_task_struct_size=1024
 sched_proxy_exec=0
 erofs.reserved_pages=64
 restrict_cma_redirect=false
-trace_buf_size=8K
-rcu_nocbs=all
-rcutree.enable_rcu_lazy=1
 ";
 k618_cmdline=$(echo $k618_cmdline);
 if [ -f $SPLITIMG/cmdline.txt ]; then

@@ -55,12 +55,6 @@
     "revision": "5e0b2b925865000ca7dce993ecf1d281ee312887"
   },
   {
-    "component": "lz4",
-    "url": "https://github.com/lz4/lz4",
-    "revision": "83376b665fe6742171407350bb51e963215d6088",
-    "version": "1.10.1"
-  },
-  {
     "component": "mkbootimg",
     "url": "https://android.googlesource.com/platform/system/tools/mkbootimg",
     "revision": "f5c284e8998dd8a085cf027bb518b6c2b84cf744"

@@ -325,7 +325,104 @@ FILE_EDITS = [
      r"dwc3_msm_ep_\1(dep->dwc->regs, \2(dep->number)\3"),
     ("drivers/usb/dwc3/dwc3-msm-core.c",
      re.compile(r"DWC3_DEP_BASE\(dep->number\) \+ DWC3_DEPCMD\)"), "DWC3_DEPCMD(dep->number))"),
+    # Extend XM_PROP_MAX from 230 to 233 to match fuxi HyperOS 4 stock qti_battery_charger.ko
+    # (adds FAKE_RM=229, FAKE_FCC=230, LAST_NODE=232).
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\tXM_PROP_PACK_VENDOR = 228,\t/\* v \*/\n"
+                r"\tXM_PROP_LAST_NODE = 229,\t/\* v \*/\n"
+                r"\tXM_PROP_MAX = 230,\n"),
+     "\tXM_PROP_PACK_VENDOR = 228,\t/* v */\n"
+     "\tXM_PROP_FAKE_RM = 229,\t/* v */\n"
+     "\tXM_PROP_FAKE_FCC = 230,\t/* v */\n"
+     "\tXM_PROP_LAST_NODE = 232,\t/* v */\n"
+     "\tXM_PROP_MAX = 233,\n"),
 ]
+
+# Missing HyperOS 4 /sys/class/qcom-battery integer nodes (verified against stock fuxi
+# qti_battery_charger.ko): smart_chg (80% smart charging), screen_cctog (init.qcom.usb.rc
+# audio/screen CC toggle), blank_status, cc_toggle, fg_raw_soc, wireless telemetry, etc.
+# Tuple: (attr_name, xm_prop_id, fmt, store_kind: None | "int" | "uint" | "bool")
+K618_FUXI_BATT_NODES = [
+    ("ntc_alarm", "XM_PROP_NTC_ALARM", "%u\\n", "int"),
+    ("charger_user_value_map", "XM_PROP_CHARGER_USER_VALUE_MAP", "%u\\n", "int"),
+    ("cloud_control_cid_mode", "XM_PROP_CLOUD_CONTROL_CID_MODE", "%u\\n", "int"),
+    ("blank_status", "XM_PROP_BLANK_STATUS", "%u\\n", "bool"),
+    ("screen_cctog", "XM_PROP_SCREEN_CCTOG", "%u\\n", "bool"),
+    ("fg_raw_soc", "XM_PROP_FG_RAW_SOC", "%u\\n", None),
+    ("rx_ss", "XM_PROP_RX_SS", "%u\\n", None),
+    ("rx_offset", "XM_PROP_RX_OFFSET", "%u\\n", "int"),
+    ("tx_q", "XM_PROP_TX_Q", "%u\\n", None),
+    ("afp_temp", "XM_PROP_AFP_TEMP", "%d\\n", None),
+    ("plate_shock", "XM_PROP_PLATE_SHOCK", "%d\\n", "int"),
+    ("cc_short_vbus", "XM_PROP_CC_SHORT_VBUS", "%u\\n", "int"),
+    ("otg_ui_support", "XM_PROP_OTG_UI_SUPPORT", "%u\\n", None),
+    ("cid_status", "XM_PROP_CID_STATUS", "%u\\n", None),
+    ("cc_toggle", "XM_PROP_CC_TOGGLE", "%u\\n", "int"),
+    ("smart_chg", "XM_PROP_SMART_CHG", "%u\\n", "int"),
+    ("battery_param_reset", "XM_PROP_BATTERY_PARAM_RESET", "%d\\n", "uint"),
+    ("battmoni_isc", "XM_PROP_NVTFG_MONITOR_ISC", "%d\\n", "int"),
+    ("battmoni_soa", "XM_PROP_NVTFG_MONITOR_SOA", "%d\\n", None),
+    ("max_life_vol", "XM_PROP_MAX_LIFE_VOL", "%d\\n", None),
+    ("max_life_temp", "XM_PROP_MAX_LIFE_TEMP", "%d\\n", None),
+    ("over_vol_duration", "XM_PROP_OVER_VOL_DURATION", "%d\\n", None),
+    ("dam_ovpgate", "XM_PROP_DAM_OVPGATE", "%u\\n", "bool"),
+    ("charging_suspend_battery", "XM_PROP_CHARGING_SUSPEND_BATTERY", "%u\\n", "bool"),
+    ("pps_ptf", "XM_PROP_PPS_PTF", "%u\\n", "int"),
+    ("dod_count", "XM_PROP_DOD_COUNT", "%d\\n", "int"),
+    ("batt_capacity_increase", "XM_PROP_BATT_CAPACITY_INCREASE", "%d\\n", None),
+    ("batt_spec_enable", "XM_PROP_BATT_SPEC_ENABLE", "%d\\n", None),
+    ("fake_rm", "XM_PROP_FAKE_RM", "%d\\n", "int"),
+    ("fake_fcc", "XM_PROP_FAKE_FCC", "%d\\n", "int"),
+    ("last_node", "XM_PROP_LAST_NODE", "%u\\n", None),
+]
+
+
+def _fuxi_batt_node_code(name, pid, fmt, store_kind):
+    code = (
+        f"static ssize_t {name}_show(const struct class *c,\n"
+        "\t\t\tconst struct class_attribute *attr, char *buf)\n"
+        "{\n"
+        "\tstruct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,\n"
+        "\t\t\t\t\t\tbattery_class);\n"
+        "\tstruct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];\n"
+        "\tint rc;\n\n"
+        f"\trc = read_property_id(bcdev, pst, {pid});\n"
+        "\tif (rc < 0)\n\t\treturn rc;\n\n"
+        f"\treturn scnprintf(buf, PAGE_SIZE, \"{fmt}\", pst->prop[{pid}]);\n"
+        "}\n"
+    )
+    if store_kind == "bool":
+        parse = "\tbool val;\n\tint rc;\n\n\tif (kstrtobool(buf, &val))\n\t\treturn -EINVAL;\n"
+    elif store_kind == "uint":
+        parse = "\tunsigned int val;\n\tint rc;\n\n\tif (kstrtouint(buf, 10, &val))\n\t\treturn -EINVAL;\n"
+    elif store_kind == "int":
+        parse = "\tint val, rc;\n\n\tif (kstrtoint(buf, 10, &val))\n\t\treturn -EINVAL;\n"
+    else:
+        parse = None
+    if parse:
+        code += (
+            f"\nstatic ssize_t {name}_store(const struct class *c,\n"
+            "\t\t\tconst struct class_attribute *attr, const char *buf, size_t count)\n"
+            "{\n"
+            "\tstruct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,\n"
+            "\t\t\t\t\t\tbattery_class);\n"
+            f"{parse}"
+            f"\trc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM], {pid}, val);\n"
+            "\tif (rc < 0)\n\t\treturn rc;\n\n"
+            "\treturn count;\n"
+            "}\n"
+        )
+    return code + f"static CLASS_ATTR_{'RW' if parse else 'RO'}({name});\n\n"
+
+
+FUXI_BATT_FUNCS = (
+    "\n/* k618: HyperOS 4 qcom-battery integer nodes (matched to stock fuxi module) */\n"
+    + "".join(_fuxi_batt_node_code(*n) for n in K618_FUXI_BATT_NODES)
+)
+FUXI_BATT_ATTRS = (
+    "\t/* k618: HyperOS 4 qcom-battery integer nodes */\n"
+    + "".join(f"\t&class_attr_{n[0]}.attr,\n" for n in K618_FUXI_BATT_NODES)
+)
 
 IOMMU_PAGE = """/* 6.18's iommu-pages: zeroed memory by its address, the size in bytes */
 static struct page *__k618_iommu_alloc_page(gfp_t gfp)
@@ -492,6 +589,11 @@ INSERTS = [
     # 6.18 exports dma_heap_add() and its kin in a namespace of their own
     ("drivers/dma-buf/heaps/qcom_dma_heap.c", "MODULE_LICENSE(\"GPL\");\n",
      "MODULE_IMPORT_NS(\"DMA_BUF_HEAP\");\n", "after"),
+    # HyperOS 4 qcom-battery integer sysfs nodes (smart_chg, screen_cctog, etc.)
+    ("drivers/power/supply/qti_battery_charger.c", "static struct attribute *battery_class_attrs[] = {\n",
+     FUXI_BATT_FUNCS, "before"),
+    ("drivers/power/supply/qti_battery_charger.c", "\t&class_attr_has_dp.attr,\n",
+     FUXI_BATT_ATTRS, "after"),
 ]
 
 # OnePlus marks its changes with commented-out guards (//#ifdef OPLUS_FEATURE_X ... //#endif) that

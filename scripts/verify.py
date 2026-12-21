@@ -170,11 +170,15 @@ def main():
         check(argument in cmdline_items, f'Missing boot argument {argument}')
     check('kernelsu.allow_shell=1' not in cmdline_items,
           'Unexpected debug argument kernelsu.allow_shell=1 in release cmdline')
+    check('initcall_blacklist=qcom_geni_serial_init' not in cmdline_items,
+          'initcall_blacklist=qcom_geni_serial_init blocks GCC/NOC sync_state')
     source = build / 'ws/common'
     feature_checks = {
         'initramfs_last': 'k618 initramfs_last' in (source/'init/initramfs.c').read_text(),
         'walt_schedutil_compat': 'k618: "walt" maps to schedutil' in (source/'drivers/cpufreq/cpufreq.c').read_text(),
         'walt_epss_dt': 'k618 walt_epss_dt' in (source/'drivers/of/base.c').read_text(),
+        'qcom_geni_con_enabled': 'k618 qcom_geni_con_enabled' in (source/'drivers/tty/serial/qcom_geni_serial.c').read_text(),
+        'gdsc_hw_ctrl_disable': 'k618: allow gdsc_disable under HW_CONTROL_MASK' in (build/'soc/drivers/clk/qcom/gdsc-regulator.c').read_text(),
         'memcomp': ((source/'mm/memcomp.c').is_file() and
                     'swap_memcomp_transport' in (source/'include/linux/swap.h').read_text()),
     }

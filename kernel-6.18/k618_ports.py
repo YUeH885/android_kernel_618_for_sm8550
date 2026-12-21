@@ -216,6 +216,104 @@ void __init of_core_init(void)
 ])
 
 
+# SM8550's bootloader passes qcom_geni_serial.con_enabled=0 and relies on qcom_geni_serial
+# still binding a9c000.qcom,qup_uart (qcom,geni-debug-uart) with sleep pinctrl so fw_devlink
+# triggers sync_state() on GCC and all five NOC interconnect providers (releasing boot-time
+# INT_MAX DDR/NOC votes and unused bi_tcxo clocks for DDR LPM and CXSD/AOSD deep sleep).
+change("qcom_geni_con_enabled", [
+    ("drivers/tty/serial/qcom_geni_serial.c", """#include <linux/pm_runtime.h>
+#include <linux/pm_wakeirq.h>
+""",
+     """#include <linux/pinctrl/consumer.h>
+#include <linux/pm_runtime.h>
+#include <linux/pm_wakeirq.h>
+
+/* k618 qcom_geni_con_enabled: honor bootloader qcom_geni_serial.con_enabled=0 */
+static bool con_enabled;
+module_param(con_enabled, bool, 0644);
+""", 1),
+    ("drivers/tty/serial/qcom_geni_serial.c", """\tuport = &port->uport;
+\t/* Don't allow 2 drivers to access the same port */
+\tif (uport->private_data)
+\t\treturn -ENODEV;
+""",
+     """\tuport = &port->uport;
+\t/* Don't allow 2 drivers to access the same port */
+\tif (uport->private_data)
+\t\treturn -ENODEV;
+
+\tif (data->console && !con_enabled) {
+\t\tdev_info(&pdev->dev, "console disabled; binding for sync_state\\n");
+\t\tret = pinctrl_pm_select_sleep_state(&pdev->dev);
+\t\tif (ret)
+\t\t\tdev_warn(&pdev->dev, "failed to select sleep pinctrl: %d\\n", ret);
+\t\tport->dev_data = data;
+\t\tplatform_set_drvdata(pdev, port);
+\t\treturn 0;
+\t}
+""", 1),
+    ("drivers/tty/serial/qcom_geni_serial.c", """static void qcom_geni_serial_remove(struct platform_device *pdev)
+{
+\tstruct qcom_geni_serial_port *port = platform_get_drvdata(pdev);
+\tstruct uart_port *uport = &port->uport;
+\tstruct uart_driver *drv = port->private_data.drv;
+
+\tdev_pm_clear_wake_irq(&pdev->dev);
+""",
+     """static void qcom_geni_serial_remove(struct platform_device *pdev)
+{
+\tstruct qcom_geni_serial_port *port = platform_get_drvdata(pdev);
+\tstruct uart_port *uport = &port->uport;
+\tstruct uart_driver *drv = port->private_data.drv;
+
+\tif (!uport->private_data)
+\t\treturn;
+
+\tdev_pm_clear_wake_irq(&pdev->dev);
+""", 1),
+    ("drivers/tty/serial/qcom_geni_serial.c", """static int qcom_geni_serial_suspend(struct device *dev)
+{
+\tstruct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+\tstruct uart_port *uport = &port->uport;
+\tstruct qcom_geni_private_data *private_data = uport->private_data;
+
+\t/*
+""",
+     """static int qcom_geni_serial_suspend(struct device *dev)
+{
+\tstruct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+\tstruct uart_port *uport = &port->uport;
+\tstruct qcom_geni_private_data *private_data = uport->private_data;
+
+\tif (!private_data)
+\t\treturn 0;
+
+\t/*
+""", 1),
+    ("drivers/tty/serial/qcom_geni_serial.c", """static int qcom_geni_serial_resume(struct device *dev)
+{
+\tint ret;
+\tstruct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+\tstruct uart_port *uport = &port->uport;
+\tstruct qcom_geni_private_data *private_data = uport->private_data;
+
+\tret = uart_resume_port(private_data->drv, uport);
+""",
+     """static int qcom_geni_serial_resume(struct device *dev)
+{
+\tint ret;
+\tstruct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+\tstruct uart_port *uport = &port->uport;
+\tstruct qcom_geni_private_data *private_data = uport->private_data;
+
+\tif (!private_data)
+\t\treturn 0;
+
+\tret = uart_resume_port(private_data->drv, uport);
+""", 1),
+])
+
+
 def apply_change(root, name, edits):
     files = {}
     for rel, _, _, _ in edits:

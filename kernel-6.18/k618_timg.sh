@@ -66,7 +66,7 @@ CL="${CMDLINE:-log_buf_len=$DEFAULT_LOG_BUF sysctl.kernel.panic_on_oops=0 printk
 [ "${ICE:-1}" = 0 ] && CL="$CL qcom_ice.k618_ufs_ice=0"
 
 
-[ "${SERIAL_CONSOLE:-0}" = 0 ] && CL="$CL initcall_blacklist=qcom_geni_serial_init"
+[ "${SERIAL_CONSOLE:-0}" = 1 ] && CL="$CL qcom_geni_serial.con_enabled=1"
 
 
 CL="$CL msm_drm.k618_cont_splash=${CONT_SPLASH:-0}"

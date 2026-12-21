@@ -44,7 +44,6 @@ sysctl.kernel.panic_on_oops=0
 printk.devkmsg=on
 sysctl.kernel.printk=1
 panic=5
-initcall_blacklist=qcom_geni_serial_init
 msm_drm.k618_cont_splash=0
 msm_drm.k618_bl_level=1200
 sysctl.kernel.sched_util_clamp_min_rt_default=0

@@ -341,6 +341,19 @@ FILE_EDITS = [
     ("drivers/thermal/qcom/bcl_pmic5.c",
      re.compile(r"#ifndef OPLUS_FEATURE_CHG_BASIC\n#define OPLUS_FEATURE_CHG_BASIC\n#endif\n"),
      "/* k618: disable stray OPLUS_FEATURE_CHG_BASIC vendor code */\n"),
+    # SM8550 (Kalama) uses sde_rsc_hw_v3 + gdsc-regulator for disp_cc_mdss_core_gdsc:
+    # sde_rsc_mode2_entry_v3() switches the GDSC to REGULATOR_MODE_FAST (HW_CONTROL_MASK),
+    # triggers RSCC mode-2 collapse, and then calls regulator_disable() to release the SW vote
+    # and parent MMCX/CX supplies. The newer kernel-platform -EBUSY guard rejects that disable
+    # and permanently pins mmcx.lvl / cx.lvl (MIN_SVS), blocking CXSD and AOSD deep sleep.
+    ("drivers/clk/qcom/gdsc-regulator.c",
+     re.compile(r"\tregmap_read\(sc->regmap, REG_OFFSET, &regval\);\n"
+                r"\tif \(regval & HW_CONTROL_MASK\) \{\n"
+                r"\t\tdev_warn\(&rdev->dev, \"Invalid Disable while %s is under HW control\\n\",\n"
+                r"\t\t\t\tsc->rdesc\.name\);\n"
+                r"\t\treturn -EBUSY;\n"
+                r"\t\}\n"),
+     "\t/* k618: allow gdsc_disable under HW_CONTROL_MASK for Kalama sde_rsc mode-2 handoff */\n"),
 ]
 
 # Missing HyperOS 4 /sys/class/qcom-battery integer nodes (verified against stock fuxi

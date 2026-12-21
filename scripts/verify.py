@@ -51,29 +51,36 @@ def main():
     ramdisk = image[rdstart:rdstart + ramdisk_size]
     cmdline = image[44:1580].split(b'\0', 1)[0].decode()
     check(len(kernel) == kernel_size and len(ramdisk) == ramdisk_size, 'Truncated boot image')
+    check(ramdisk_size == 0, f'Expected v4 boot image with ramdisk_size=0 (embedded in Image), got {ramdisk_size}')
     with zipfile.ZipFile(dist / 'nuwa-kernel-6.18-AnyKernel3.zip') as archive:
         check(archive.testzip() is None, 'AK3 zip CRC failure')
         check(archive.read('Image') == kernel, 'AK3 kernel differs from boot.img')
-        check(archive.read('ramdisk-new.cpio.lz4') == ramdisk, 'AK3 ramdisk differs from boot.img')
+        check('ramdisk-new.cpio.lz4' not in archive.namelist(),
+              'AK3 zip still carries a redundant ramdisk-new.cpio.lz4')
         check(archive.read('anykernel.sh') == (project / 'tools/ak3/anykernel-618.sh').read_bytes(), 'AK3 installer differs')
-    raw = subprocess.run(['lz4', '-dcq'], input=ramdisk, stdout=subprocess.PIPE, check=True).stdout
-    files = cpio_files(raw)
-    # The boot ramdisk is the project's module layer only; the device's own ramdisks (vendor_boot,
-    # init_boot or recovery) are unpacked first and supply init, fstab and the rest.
-    for name in ('k618_umh', 'lib/modules/modules.load', 'lib/modules/modules.load.recovery',
-                 'lib/modules/modules.load.charger', 'lib/modules/k618_batch.load'):
-        check(name in files, f'Ramdisk is missing {name}')
-    foreign = sorted(n for n in files if n not in ('k618_umh', 'lib') and not n.startswith('lib/'))
-    check(not foreign, 'Ramdisk carries more than the module layer: ' + ', '.join(foreign[:10]))
-    # The kernel carries the same layer (CONFIG_INITRAMFS_SOURCE) and unpacks it after the
+    # The kernel carries the module layer (CONFIG_INITRAMFS_SOURCE) and unpacks it after the
     # bootloader's ramdisks; INITRAMFS_FORCE would drop the device's own ramdisks.
     embedded = build / 'boot-test/initramfs.cpio'
-    check(embedded.is_file() and embedded.read_bytes() == raw,
-          'Built-in initramfs differs from the boot image ramdisk layer')
+    staged_cpio = build / 'boot-test/stage/overlay.cpio'
+    check(embedded.is_file() and staged_cpio.is_file(), 'Missing embedded/staged initramfs.cpio')
+    raw = embedded.read_bytes()
+    check(raw == staged_cpio.read_bytes(), 'Built-in initramfs.cpio differs from staged overlay.cpio')
+    files = cpio_files(raw)
+    for name in ('k618_umh', 'lib/modules/modules.load', 'lib/modules/modules.load.recovery',
+                 'lib/modules/modules.load.charger', 'lib/modules/k618_batch.load'):
+        check(name in files, f'Embedded initramfs is missing {name}')
+    foreign = sorted(n for n in files if n not in ('k618_umh', 'lib') and not n.startswith('lib/'))
+    check(not foreign, 'Embedded initramfs carries more than the module layer: ' + ', '.join(foreign[:10]))
     ir_config = (build / 'out-gki-ir/.config').read_text().splitlines()
     check(any(line.startswith('CONFIG_INITRAMFS_SOURCE=') and line.endswith('/initramfs.cpio"')
               for line in ir_config), 'Embedded-initramfs kernel has no module-layer source')
     check('CONFIG_INITRAMFS_FORCE=y' not in ir_config, 'INITRAMFS_FORCE is enabled')
+    # Verify relinked vmlinux did not carry stripped-away invalid .BTF sections in staged modules.
+    for sample in ('kiwi_v2.ko', 'msm_drm.ko', 'ipam.ko'):
+        sp = build / 'boot-test/stage/rd/lib/modules' / sample
+        if sp.is_file():
+            sec = subprocess.run(['readelf', '-SW', str(sp)], stdout=subprocess.PIPE, text=True, check=True).stdout
+            check(' .BTF ' not in sec, f'Staged module {sample} still contains unused .BTF section')
     modules = {Path(n).name: value for n, value in files.items() if n.startswith('lib/modules/') and n.endswith('.ko')}
     for listing in ('modules.load', 'k618_batch.load'):
         for name in files['lib/modules/' + listing].decode().splitlines():
@@ -179,6 +186,7 @@ def main():
         'walt_epss_dt': 'k618 walt_epss_dt' in (source/'drivers/of/base.c').read_text(),
         'qcom_geni_con_enabled': 'k618 qcom_geni_con_enabled' in (source/'drivers/tty/serial/qcom_geni_serial.c').read_text(),
         'gdsc_hw_ctrl_disable': 'k618: allow gdsc_disable under HW_CONTROL_MASK' in (build/'soc/drivers/clk/qcom/gdsc-regulator.c').read_text(),
+        'parallel_dag_loader': 'parallel DAG (' in (project/'kernel-6.18/k618_load.c').read_text(),
         'memcomp': ((source/'mm/memcomp.c').is_file() and
                     'swap_memcomp_transport' in (source/'include/linux/swap.h').read_text()),
     }
@@ -186,16 +194,17 @@ def main():
     report = {
         'status': 'passed', 'kernel_release': release, 'boot_header': version,
         'kernel_bytes': kernel_size, 'ramdisk_bytes': ramdisk_size,
+        'embedded_initramfs_bytes': len(raw),
         'module_count': len(modules), 'versioned_imports_checked': imports_checked,
         'module_imports': stage_imports,
         'crc_mismatches': crc_mismatches, 'depmod_symbol_errors': errors,
         'depmod_version_errors': version_errors,
         'kernel_sha256': hashlib.sha256(kernel).hexdigest(),
-        'ramdisk_sha256': hashlib.sha256(ramdisk).hexdigest(), 'cmdline': cmdline,
+        'embedded_initramfs_sha256': hashlib.sha256(raw).hexdigest(), 'cmdline': cmdline,
         'configured_source_features': feature_checks,
-        'ramdisk': {'content': 'module layer only (lib/, k618_umh)', 'entries': len(files),
-                    'embedded_copy_identical': True, 'device_modules': device_modules,
-                    'project_modules': project_modules},
+        'ramdisk': {'content': 'embedded module layer only (lib/, k618_umh); boot ramdisk omitted',
+                    'entries': len(files), 'embedded_copy_identical': True,
+                    'device_modules': device_modules, 'project_modules': project_modules},
         'tcp': {'built_in_congestion_control': ['cubic', 'bbr'], 'default': 'cubic',
                 'built_in_qdiscs': ['fq', 'fq_codel'], 'vendor_policy_module': 'mibbr.ko'},
         'limits': 'Build, payload and static ABI validation; hardware behavior requires device testing.'

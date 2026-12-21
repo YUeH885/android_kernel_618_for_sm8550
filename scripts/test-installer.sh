@@ -31,13 +31,13 @@ python3 "$PROJECT_ROOT/scripts/binfmt-test.py" create "$handler_record" "$qemu_r
 python3 -I "$MKB/unpack_bootimg.py" --boot_img "$K618/boot-test/init_boot.img" --out "$testdir/init-boot" >/dev/null
 python3 "$MKB/mkbootimg.py" --header_version 4 --kernel "$K618/out-gki/arch/arm64/boot/Image" \
   --ramdisk "$testdir/init-boot/ramdisk" --cmdline installer.fixture=1 -o "$testdir/base-boot.img"
-# The fixture is a partition image, with free space for a replacement kernel/ramdisk.
+# The fixture is a partition image, with free space for a replacement kernel (and an old ramdisk
+# that anykernel-618.sh must strip so the flashed v4 boot.img has ramdisk_size=0).
 truncate -s 128M "$testdir/base-boot.img"
-unzip -p "$dist/nuwa-kernel-6.18-AnyKernel3.zip" ramdisk-new.cpio.lz4 | lz4 -dcq > "$testdir/expected-ramdisk.cpio"
 cmdline=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cmdline"])' "$dist/validation.json")
 for scenario in 'horizon _a' 'recovery _b'; do
   read -r mode slot <<< "$scenario"
-  AK3_EXPECT_CMDLINE="$cmdline" AK3_EXPECT_RAMDISK="$testdir/expected-ramdisk.cpio" \
+  AK3_EXPECT_CMDLINE="$cmdline" AK3_EXPECT_NO_RAMDISK=1 \
     AK3_FLASH_TIMEOUT=180 bash "$PROJECT_ROOT/tools/ak3/flash_test.sh" \
     "$dist/nuwa-kernel-6.18-AnyKernel3.zip" "$testdir/base-boot.img" '' "$mode" "$slot"
 done
@@ -48,7 +48,7 @@ directory = Path(sys.argv[1])
 report = {
     'status': 'passed',
     'scenarios': ['Horizon / slot A', 'recovery / slot B'],
-    'checks': ['kernel payload', 'module-layer ramdisk', 'exact command line', 'header fields', 'inactive slot unchanged'],
+    'checks': ['kernel payload', 'boot ramdisk stripped (embedded in Image)', 'exact command line', 'header fields', 'inactive slot unchanged'],
     'fixture_partition_bytes': 128 * 1024 * 1024,
     'installer_zip_sha256': hashlib.sha256((directory / 'nuwa-kernel-6.18-AnyKernel3.zip').read_bytes()).hexdigest(),
     'environment': 'isolated PID/mount namespaces, temporary loop images, pinned QEMU 8.2.2',

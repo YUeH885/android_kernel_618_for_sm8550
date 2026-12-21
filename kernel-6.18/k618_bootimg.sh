@@ -26,9 +26,15 @@ T=$OUT/stage
 # itself); REUSE_STAGE=1: only make the boot image again, from the stage already there
 mkimg() {
 	# (AOSP's mkbootimg imports its own gki package from next to it: not isolated); CMDLINE: the boot
-	# image's own command line (the bootloader adds it to vendor_boot's)
+	# image's own command line (the bootloader adds it to vendor_boot's).
+	# NO_RAMDISK=1: kernel already embeds overlay.cpio (CONFIG_INITRAMFS_SOURCE), so omit the
+	# duplicate boot-partition ramdisk on v4 init_boot devices (matching stock ramdisk_size=0).
+	local rd_args=()
+	if [ "${NO_RAMDISK:-0}" != 1 ]; then
+		rd_args=(--ramdisk "$T/overlay.lz4")
+	fi
 	python3 $MKB/mkbootimg.py --header_version 4 --kernel ${KERNEL:-$O/arch/arm64/boot/Image} \
-		--ramdisk $T/overlay.lz4 --cmdline "${CMDLINE:-}" -o $OUT/boot-618.img || exit 1
+		"${rd_args[@]}" --cmdline "${CMDLINE:-}" -o $OUT/boot-618.img || exit 1
 }
 if [ -n "$REUSE_STAGE" ]; then
 	[ -f $T/overlay.lz4 ] || { echo "no stage to reuse"; exit 1; }
@@ -113,9 +119,11 @@ elif [ "${TPMODS:-1}" != 0 ]; then
 	done
 fi
 # MADRIDMODS="<file.ko> ...": prebuilt modules from the 18 Pro Max's firmware (k618_timg.sh's MADRID)
+# Strip debug info and .BTF: relinking vmlinux with embedded initramfs invalidates module BTF
+# ("Kernel module BTF mismatch detected"), so .BTF only bloats the initramfs and boot.img.
 for f in $(find $S -name "*.ko" -newer $S/Kbuild) $GK $TK $MK ${MADRIDMODS:-}; do
 	[ -f "$f" ] || { echo "missing $f"; exit 1; }
-	$CLANG/llvm-strip --strip-debug -o $T/mods/lib/modules/$REL/kernel/$(basename $f) $f || exit 1
+	$CLANG/llvm-strip --strip-debug --remove-section=.BTF -o $T/mods/lib/modules/$REL/kernel/$(basename $f) $f || exit 1
 done
 depmod -b $T/mods -F $O/System.map -e $REL 2> $OUT/depmod.err
 grep -v "could not open modules.\(builtin\|order\)" $OUT/depmod.err | head -20

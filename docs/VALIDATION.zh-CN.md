@@ -41,9 +41,9 @@ bash scripts/run-limited.sh verify
 |:--|:--|
 | 独立上游输入重建 | **通过**：13 个仓库、2 个 vendor 引用、6 个分区、56 个模块哈希（[记录](../provenance/input-validation.json)） |
 | 源码编译 | **通过**：GKI、249 / 249 SoC 模块、30 / 30 Techpack 组，以及 RPC / EVA、触摸 / THP、CS35L41、ToF 模块 |
-| 最终模块与 ABI | **406 个模块、21,246 项内核版本化导入；全部 23,353 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误（`zsmalloc` 内建、`zram` 关闭；纳入 `rtg`、`k618_mi_shim`、`sched-walt`） |
-| 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致（含 `memcomp`、`walt_epss_dt`、`qcom_geni_con_enabled` 及 SoC `gdsc_hw_ctrl_disable`）；内置层与 boot ramdisk 相同（418 项，只有模块层），INITRAMFS_FORCE 关闭 |
-| boot / AnyKernel3 一致性 | 内核、压缩 ramdisk、12 项启动参数及顺序一致；ZIP 和必需清单检查通过 |
+| 最终模块与 ABI | **406 个模块（已剥离失效 `.BTF`）、21,264 项内核版本化导入；全部 23,371 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误（`zsmalloc` 内建、`zram` 关闭；纳入 `rtg`、`k618_mi_shim`、`sched-walt`） |
+| 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致（含 `memcomp`、`walt_epss_dt`、`qcom_geni_con_enabled`、`parallel_dag_loader` 及 SoC `gdsc_hw_ctrl_disable`）；内置层与 `overlay.cpio` 一致（418 项，只有模块层），`boot.img` `ramdisk_size=0`，`INITRAMFS_FORCE` 关闭 |
+| boot / AnyKernel3 一致性 | 内核（`Image`，`ramdisk_size=0`）、12 项启动参数及顺序一致；ZIP 不含冗余 `ramdisk-new.cpio.lz4`，必需清单检查通过 |
 | 安装器模拟 † | 上一版源码：Horizon / A 槽、recovery / B 槽均通过，另一槽不变。本次未重跑（见上）；安装脚本除启动参数列表外没有改动，打包时会逐项核对该列表与镜像一致 |
 | QEMU 内核运行 | 脚本已更新为 `memcomp` 冒烟测试（BBR / CUBIC 默认值、无 `zram`、`cgroup2 memory.reclaim` 压缩与 refault SHA-256 校验）；当前宿主机未安装 `qemu-system-aarch64` 未执行，已在 `fuxi` 真机完成验证 |
 | TCP 配置 | BBR / CUBIC、fq / fq_codel 内建；默认 CUBIC；官方 mibbr 已在模块加载清单 |
@@ -75,4 +75,4 @@ adb shell su -c 'dmesg | grep -E "fingerprint rules|ufscld"'
 
 <a id="scope"></a>
 
-源码编译、静态检查与 ABI 验证均已通过。在 **小米 13 / fuxi**（HyperOS 4 `OS4.0.2.0.XMCCNXM`）真机上已完成开机（`msm_kgsl`、`kiwi_v2`、`bcl_pmic5`、`memcomp` 及 `sched_walt` 无警告，`/sys/class/qcom-battery` 159 个节点就绪）、三簇 WALT 调度（`17d91000.qcom,walt-epss` 硬件周期计数器经 `sched_get_task_cpu_cycles` 验证精准，`vip_sched`/`os_cpu_qi`/`rtg`/`MiuiBpfTimeInState` 活跃，`input_boost` 转发与 `sched_roottg_control` 生效且 Perf HAL WALT 报错为 0）、显示、触摸、Wi-Fi、四摄及双 ROHM BU24721 OIS、1080p60 / 4K60 录像与 HEVC 播放（0 次 SMMU 缺页）、`s2idle` 硬件深度睡眠（全树 `state_synced=1`，`disp_cc_mdss_core_gdsc`/`mmcx.lvl`/`cx.lvl` 正常释放，`AOSD`/`CXSD`/`DDR` LPM 计数与 `200–4224 MHz` DDR 变频正常）以及 `memcomp` 实测（`zstd`，`memcomp_selftest` 3/3 通过，`shmem` 512/512 页 0 字节不匹配）。**小米 13 Ultra / ishtar** 与 **42 02 0b** 面板尚未在对应真机上运行。模拟使用的 128 MiB 测试镜像不代表手机实际分区容量。
+源码编译、静态检查与 ABI 验证均已通过。在 **小米 13 / fuxi**（HyperOS 4 `OS4.0.2.0.XMCCNXM`）真机上已完成开机（`boot.img` 由 88.66 MiB 缩至 60.60 MiB 且 `ramdisk_size=0`；并行 DAG `k618_load` 加载 304/305 个批量模块由 3,454 ms 降至 593 ms，`wm_boot_animation_done` 由 43.97 s 降至 37.43 s；`msm_kgsl`、`kiwi_v2`、`bcl_pmic5`、`memcomp` 及 `sched_walt` 无警告，`/sys/class/qcom-battery` 159 个节点就绪）、三簇 WALT 调度（`17d91000.qcom,walt-epss` 硬件周期计数器经 `sched_get_task_cpu_cycles` 验证精准，`vip_sched`/`os_cpu_qi`/`rtg`/`MiuiBpfTimeInState` 活跃，`input_boost` 转发与 `sched_roottg_control` 生效且 Perf HAL WALT 报错为 0）、显示、触摸、Wi-Fi、四摄及双 ROHM BU24721 OIS、1080p60 / 4K60 录像与 HEVC 播放（0 次 SMMU 缺页）、`s2idle` 硬件深度睡眠（全树 `state_synced=1`，`disp_cc_mdss_core_gdsc`/`mmcx.lvl`/`cx.lvl` 正常释放，`AOSD`/`CXSD`/`DDR` LPM 计数与 `200–4224 MHz` DDR 变频正常）以及 `memcomp` 实测（`zstd`，`memcomp_selftest` 3/3 通过，`shmem` 512/512 页 0 字节不匹配）。**小米 13 Ultra / ishtar** 与 **42 02 0b** 面板尚未在对应真机上运行。模拟使用的 128 MiB 测试镜像不代表手机实际分区容量。

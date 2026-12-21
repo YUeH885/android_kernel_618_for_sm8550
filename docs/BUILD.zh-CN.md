@@ -14,7 +14,7 @@ bash scripts/run-limited.sh build
 
 | 输出 | 用途 |
 |:--|:--|
-| `dist/release/boot.img` | 内置模块层的内核，ramdisk 为同一模块层，可用于 fastboot |
+| `dist/release/boot.img` | v4 boot 镜像（`ramdisk_size=0`），内置模块层的内核，可用于 fastboot |
 | `dist/release/nuwa-kernel-6.18-AnyKernel3.zip` | 兼容刷写工具 / recovery 的内核安装包 |
 | `dist/release/validation.json`、`SHA256SUMS` | 校验结果与产物哈希 |
 | `logs/release/build.log` | 构建日志；失败时从首个错误排查 |
@@ -63,7 +63,7 @@ fastboot boot dist/release/boot.img
 | Horizon Kernel Flasher / 兼容 recovery | 安装 `dist/release/nuwa-kernel-6.18-AnyKernel3.zip` |
 | Bootloader fastboot | 确认当前槽位后，执行 `fastboot flash boot dist/release/boot.img`，再 `fastboot reboot` |
 
-内核、ramdisk 与模块必须配套；保留 AnyKernel3 ZIP 中的替换 ramdisk。vendor_boot / init_boot 的 ramdisk，或 recovery（例如 TWRP）的 ramdisk 仍会随这个内核运行；只有模块文件和清单来自模块层。
+内核与内嵌模块层必须配套；AnyKernel3 ZIP 仅替换 `Image` 并清理残留的 boot 分区 ramdisk，使 v4 boot 镜像与原厂一致保持 `ramdisk_size=0`。vendor_boot / init_boot 的 ramdisk，或 recovery（例如 TWRP）的 ramdisk 仍会随这个内核运行；只有模块文件和清单来自内嵌模块层。
 
 <a id="使用须知"></a>
 

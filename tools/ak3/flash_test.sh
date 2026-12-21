@@ -166,7 +166,10 @@ mkdir -p "$w/new" "$w/base"
 cmp -s "$w/new/kernel" "$image" || fail "boot$slot kernel is not the expected Image"
 # AK3_EXPECT_RAMDISK=<raw cpio>: this zip replaces the whole ramdisk (the 6.18 zip ships the test
 # image's), so what the flashed slot carries must be that cpio -- magiskboot unpacked it above
-if [ -n "${AK3_EXPECT_RAMDISK:-}" ]; then
+if [ "${AK3_EXPECT_NO_RAMDISK:-0}" = 1 ]; then
+  [ ! -s "$w/new/ramdisk.cpio" ] || fail "boot$slot still carries a ramdisk ($(stat -c %s "$w/new/ramdisk.cpio") bytes)"
+  echo "ramdisk: none (embedded in Image), as expected"
+elif [ -n "${AK3_EXPECT_RAMDISK:-}" ]; then
   [ -s "$w/new/ramdisk.cpio" ] || fail "boot$slot has no ramdisk"
   cmp -s "$w/new/ramdisk.cpio" "$AK3_EXPECT_RAMDISK" ||
     fail "boot$slot ramdisk is not the expected one ($(stat -c %s "$w/new/ramdisk.cpio") vs $(stat -c %s "$AK3_EXPECT_RAMDISK") bytes)"

@@ -14,7 +14,7 @@ The entry compiles GKI, SoC, Techpack and device modules, generates matching ram
 
 | Output | Purpose |
 |:--|:--|
-| `dist/release/boot.img` | Kernel with the module layer built in, and the same layer as its ramdisk, for fastboot |
+| `dist/release/boot.img` | v4 boot image (`ramdisk_size=0`) carrying the kernel with the module layer built in, for fastboot |
 | `dist/release/nuwa-kernel-6.18-AnyKernel3.zip` | Kernel installer for a compatible flashing tool/recovery |
 | `dist/release/validation.json`, `SHA256SUMS` | Validation result and artifact hashes |
 | `logs/release/build.log` | Build log; investigate the first error if a stage fails |
@@ -63,7 +63,7 @@ Temporary boot does not flash boot; Android still writes user data and this kern
 | Horizon Kernel Flasher / compatible recovery | Install `dist/release/nuwa-kernel-6.18-AnyKernel3.zip` |
 | Bootloader fastboot | Confirm the active slot, run `fastboot flash boot dist/release/boot.img`, then `fastboot reboot` |
 
-Keep the kernel, ramdisk and modules matched; retain the replacement ramdisk inside the AnyKernel3 ZIP. The vendor_boot/init_boot ramdisk, or the recovery ramdisk (for example TWRP), still runs with this kernel; only the module files and lists come from the module layer.
+Keep the kernel and its embedded module layer matched; the AnyKernel3 ZIP replaces `Image` and strips any leftover boot-partition ramdisk so the v4 boot image stays `ramdisk_size=0` like stock. The vendor_boot/init_boot ramdisk, or the recovery ramdisk (for example TWRP), still runs with this kernel; only the module files and lists come from the embedded module layer.
 
 <a id="usage-notes"></a>
 

@@ -16,13 +16,18 @@ trap 'rm -rf "$w"' EXIT
 python3 -I "$mkb/unpack_bootimg.py" --boot_img "$img" --out "$w/img" > "$w/info.txt"
 sed -n 's/^command line args: //p' "$w/info.txt" | head -1 > "$w/cmdline.txt"
 [ -s "$w/img/kernel" ] || { echo "no kernel in $img" >&2; exit 1; }
-[ -s "$w/img/ramdisk" ] || { echo "no ramdisk in $img" >&2; exit 1; }
-# lz4, legacy (02214c18, what the kernel's build writes) or frame (04224d18) format: it goes into
-# the zip as it is, and magiskboot leaves an already-compressed ramdisk alone
-case $(head -c4 "$w/img/ramdisk" | od -An -tx1 | tr -d '[:space:]') in
-	02214c18 | 04224d18) ;;
-	*) echo "::error::$(basename "$img")'s ramdisk is not lz4; see this script's head" >&2; exit 1;;
-esac
+ak3_extra=""
+rd_desc="ramdisk 0 B (embedded in Image)"
+if [ -s "$w/img/ramdisk" ]; then
+	# lz4, legacy (02214c18, what the kernel's build writes) or frame (04224d18) format: it goes into
+	# the zip as it is, and magiskboot leaves an already-compressed ramdisk alone
+	case $(head -c4 "$w/img/ramdisk" | od -An -tx1 | tr -d '[:space:]') in
+		02214c18 | 04224d18) ;;
+		*) echo "::error::$(basename "$img")'s ramdisk is not lz4; see this script's head" >&2; exit 1;;
+	esac
+	ak3_extra="$w/img/ramdisk=ramdisk-new.cpio.lz4"
+	rd_desc="ramdisk $(stat -c %s "$w/img/ramdisk") B (lz4)"
+fi
 
 # the install script sets the whole command line, so its list must be the image header's, item for
 # item and in order -- then the flashed header carries exactly the image's
@@ -39,6 +44,6 @@ if ! diff -u "$w/want.txt" "$w/have.txt" > "$w/cmddiff.txt"; then
 fi
 echo "command line: $(wc -l < "$w/want.txt") items, the image's and anykernel-618.sh's the same, in order"
 
-AK3_INSTALL="$here/anykernel-618.sh" AK3_EXTRA="$w/img/ramdisk=ramdisk-new.cpio.lz4" bash "$here/pack.sh" "$w/img/kernel" "$out" ${3:+"$3"}
-echo "from $(basename "$img"): kernel $(stat -c %s "$w/img/kernel") B (sha256 $(sha256sum "$w/img/kernel" | cut -c1-16)), ramdisk $(stat -c %s "$w/img/ramdisk") B (lz4)"
+AK3_INSTALL="$here/anykernel-618.sh" AK3_EXTRA="$ak3_extra" bash "$here/pack.sh" "$w/img/kernel" "$out" ${3:+"$3"}
+echo "from $(basename "$img"): kernel $(stat -c %s "$w/img/kernel") B (sha256 $(sha256sum "$w/img/kernel" | cut -c1-16)), $rd_desc"
 unzip -l "$out" | grep -E "Image|ramdisk-new" | sed 's/^/  /'

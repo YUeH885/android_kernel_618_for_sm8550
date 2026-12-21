@@ -28,14 +28,12 @@ NO_MAGISK_CHECK=1;
 . tools/ak3-core.sh;
 
 # boot install
-# The zip carries the kernel (Image) and its ramdisk (ramdisk-new.cpio.lz4, which
-# ak3-core.sh takes as the whole ramdisk, and magiskboot keeps as it is because it is already
-# compressed -- RAMDISK_COMPRESSION is forced to auto for a v4 header anyway). That ramdisk is
-# only our layer (/lib/modules, the module lists, the batch loader), which the kernel also carries
-# and unpacks after whatever the bootloader hands over -- vendor_boot's and init_boot's ramdisks,
-# or TWRP's in recovery -- so the device's own ramdisk runs, with our modules and lists in place of
-# its 5.15 ones.
+# The zip carries only the kernel (Image), which embeds the module layer (/lib/modules, module
+# lists, and /k618_umh) via CONFIG_INITRAMFS_SOURCE and unpacks it after the bootloader's own
+# ramdisks (vendor_boot and init_boot, or TWRP in recovery). Remove any leftover boot-partition
+# ramdisk from an older 6.18 flash so the flashed v4 boot.img stays ramdisk_size=0 like stock.
 split_boot;
+rm -f $SPLITIMG/ramdisk.cpio*;
 
 
 k618_cmdline="

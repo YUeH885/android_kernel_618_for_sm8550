@@ -254,8 +254,9 @@ fi
 [ "${IR:-1}" = 0 ] && exit 0
 # 2. a kernel that carries that ramdisk itself
 bash "$D/k618_irbuild.sh"
-# 3. the boot image again around that kernel, from the same stage
-REUSE_STAGE=1 KERNEL=$K618/out-gki-ir/arch/arm64/boot/Image CMDLINE="$CL" bash "$D/k618_bootimg.sh" "$@"
+# 3. the boot image again around that kernel, from the same stage (module layer is already
+# embedded in Image via CONFIG_INITRAMFS_SOURCE, so omit the duplicate boot ramdisk).
+NO_RAMDISK=1 REUSE_STAGE=1 KERNEL=$K618/out-gki-ir/arch/arm64/boot/Image CMDLINE="$CL" bash "$D/k618_bootimg.sh" "$@"
 
 
 if [ -n "${TAG:-}" ]; then

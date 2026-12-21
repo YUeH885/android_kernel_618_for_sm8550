@@ -125,6 +125,11 @@ for f in $(find $S -name "*.ko" -newer $S/Kbuild) $GK $TK $MK ${MADRIDMODS:-}; d
 	[ -f "$f" ] || { echo "missing $f"; exit 1; }
 	$CLANG/llvm-strip --strip-debug --remove-section=.BTF -o $T/mods/lib/modules/$REL/kernel/$(basename $f) $f || exit 1
 done
+# madrid's plat_common.ko returns 0 instead of -1 from plat_game_choose_cpu_fastpath() when
+# mi_game.ko is absent, pinning every CFS wakeup in sched-walt.ko to CPU 0 (fastpath=5).
+if [ -f "$T/mods/lib/modules/$REL/kernel/plat_common.ko" ]; then
+	python3 -I "$K618_DIR/k618_patch_plat_common.py" "$T/mods/lib/modules/$REL/kernel/plat_common.ko" || exit 1
+fi
 depmod -b $T/mods -F $O/System.map -e $REL 2> $OUT/depmod.err
 grep -v "could not open modules.\(builtin\|order\)" $OUT/depmod.err | head -20
 M=$T/mods/lib/modules/$REL

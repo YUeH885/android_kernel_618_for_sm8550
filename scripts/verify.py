@@ -102,6 +102,13 @@ def main():
     walt_modules = ['rtg.ko', 'sched-walt.ko']
     missing_walt = [m for m in walt_modules if m not in modules or m not in batch_list]
     check(not missing_walt, 'WALT modules missing from the batch: ' + ', '.join(missing_walt))
+    check('plat_common.ko' in modules, 'plat_common.ko missing from embedded initramfs')
+    patcher_spec = importlib.util.spec_from_file_location(
+        'k618_patch_plat_common', project / 'kernel-6.18/k618_patch_plat_common.py')
+    patcher_mod = importlib.util.module_from_spec(patcher_spec)
+    patcher_spec.loader.exec_module(patcher_mod)
+    check(patcher_mod.is_plat_fastpath_fixed(modules['plat_common.ko']),
+          'plat_common.ko plat_game_choose_cpu_fastpath() NULL fallback still returns 0 instead of -1')
     check('walt_compat=1' not in files['lib/modules/modules.options'].decode(),
           'walt_compat=1 must be disabled when sched-walt.ko is staged')
     # Use the original port's ELF decoder, but enforce failure instead of merely reporting.

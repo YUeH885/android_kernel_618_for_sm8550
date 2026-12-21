@@ -41,7 +41,7 @@ The table records the last complete run (bootstrap, build, `verify` and the QEMU
 |:--|:--|
 | Independent upstream reconstruction | **Passed**: 13 repositories, two vendor refs, six partitions and 54 module hashes ([record](../provenance/input-validation.json)) |
 | Source compilation | **Passed**: GKI, 249/249 SoC modules, 30/30 Techpack groups, RPC/EVA, touch/THP, CS35L41 and the ToF module |
-| Final modules and ABI | **405 modules; all versioned imports checked against the module or kernel that provides each symbol**; no CRC mismatches or unresolved depmod errors |
+| Final modules and ABI | **405 modules, 21,109 versioned kernel imports; all 23,190 versioned imports checked against the module or kernel that provides each symbol**; no CRC mismatches or unresolved depmod errors |
 | Embedded-initramfs kernel | vmlinux export CRCs match the base GKI; the built-in layer equals the boot ramdisk (417 entries, module layer only) and INITRAMFS_FORCE is off |
 | boot/AnyKernel3 consistency | Kernel, compressed ramdisk and all 13 command-line entries/order match; ZIP and required-list checks pass |
 | Installer emulation † | Previous tree: Horizon/slot A and recovery/slot B pass; inactive slot unchanged. Not re-run (see above); the installer script itself is unchanged apart from its command-line list, which the packer checks against the image |
@@ -75,4 +75,4 @@ Defaults should be **6.18.32**, `in_recovery` reading `N` (in a recovery such as
 
 <a id="scope"></a>
 
-Source compilation, static checks, QEMU kernel checks and installer emulation on synthetic partitions pass. On **Xiaomi 13 / fuxi** (HyperOS 4 `OS4.0.2.0.XMCCNXM`), live device testing verified boot, display, touch, Wi-Fi, all 4 cameras + dual ROHM BU24721 OIS, 1080p60/4K60 video recording and HEVC playback (0 SMMU faults), and `s2idle` deep sleep. **Xiaomi 13 Ultra / ishtar** and the **42 02 0b** panel have not been run on physical units yet. The 128 MiB emulation fixtures do not establish the phone's physical partition size.
+Source compilation, static checks, QEMU kernel checks and installer emulation on synthetic partitions pass. On **Xiaomi 13 / fuxi** (HyperOS 4 `OS4.0.2.0.XMCCNXM`), live device testing verified boot (zero `msm_kgsl`, `kiwi_v2`, and `bcl_pmic5` boot warnings; 159 `/sys/class/qcom-battery` nodes), display, touch, Wi-Fi, all 4 cameras + dual ROHM BU24721 OIS, 1080p60/4K60 video recording and HEVC playback (0 SMMU faults), and `s2idle` deep sleep. **Xiaomi 13 Ultra / ishtar** and the **42 02 0b** panel have not been run on physical units yet. The 128 MiB emulation fixtures do not establish the phone's physical partition size.

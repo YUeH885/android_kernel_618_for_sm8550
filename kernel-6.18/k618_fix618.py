@@ -336,6 +336,11 @@ FILE_EDITS = [
      "\tXM_PROP_FAKE_FCC = 230,\t/* v */\n"
      "\tXM_PROP_LAST_NODE = 232,\t/* v */\n"
      "\tXM_PROP_MAX = 233,\n"),
+    # Remove stray OPLUS vendor define in bcl_pmic5.c that unconditionally creates /proc/bcl_stat
+    # on every PMIC BCL probe and triggers a duplicate proc_register() WARN on dual-PMIC SM8550.
+    ("drivers/thermal/qcom/bcl_pmic5.c",
+     re.compile(r"#ifndef OPLUS_FEATURE_CHG_BASIC\n#define OPLUS_FEATURE_CHG_BASIC\n#endif\n"),
+     "/* k618: disable stray OPLUS_FEATURE_CHG_BASIC vendor code */\n"),
 ]
 
 # Missing HyperOS 4 /sys/class/qcom-battery integer nodes (verified against stock fuxi

@@ -6066,6 +6066,74 @@ EDITS += [
      "\t\t\tCAM_DBG(CAM_ISP, \"VFE:%u Warning unaligned stride %u expected %u\",\n"
      "\t\t\t\tbus_priv->common_data.core_index, stride, val);\n\n"
      "\t\tval = (cfg->stride != 0) ? cfg->stride : stride;\n"),
+    # Adreno 740 (SM8550, 4-channel LPDDR5X) was left without num_ddr_channels in 6.12's
+    # adreno-gpulist.h, triggering WARN_ONCE in gen7_hwsched_gmu_first_boot() and disabling
+    # GMU AB bandwidth voting.
+    ("graphics-kernel/adreno-gpulist.h",
+     "\t\t.bus_width = 32,\n"
+     "\t\t.snapshot_size = SZ_8M,\n"
+     "\t},\n"
+     "\t.gmu_fw_version = GMU_VERSION(4, 1, 0),\n"
+     "\t.sqefw_name = \"a740_sqe.fw\",\n",
+     "\t\t.bus_width = 32,\n"
+     "\t\t.snapshot_size = SZ_8M,\n"
+     "\t\t.num_ddr_channels = 4,\n"
+     "\t},\n"
+     "\t.gmu_fw_version = GMU_VERSION(4, 1, 0),\n"
+     "\t.sqefw_name = \"a740_sqe.fw\",\n"),
+    # SM8550 GPU + GMU maps 6 register regions (kgsl_3d0_reg_memory, gmu, gmu_ao_blk_dec0,
+    # cx_dbgc, cx_misc, isense_cntl), overflowing region[5] and leaving isense_cntl unmapped.
+    ("graphics-kernel/kgsl_regmap.h",
+     "\tstruct kgsl_regmap_region region[5];\n",
+     "\tstruct kgsl_regmap_region region[8];\n"),
+    # On Linux >= 6.13, dp_rx_tm_thread_napi_init() stored alloc_netdev_dummy() into a local
+    # pointer (leaking rx_thread->netdev), and dp_rx_tm_thread_napi_deinit() deleted the enabled
+    # NAPI without calling qdf_napi_disable() first, triggering 6x __netif_napi_del_locked WARNs.
+    ("wlan/qcacld-3.0/components/dp/core/src/wlan_dp_rx_thread.c",
+     "static void dp_rx_tm_thread_napi_init(struct dp_rx_thread *rx_thread)\n"
+     "{\n"
+     "\tstruct net_device *dummy_nd;\n\n"
+     "\tdummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);\n"
+     "\t/* Todo - optimize to use only one dummy netdev for all thread napis */\n"
+     "\tqdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_nd);\n"
+     "\tqdf_netif_napi_add(dummy_nd, &rx_thread->napi,\n"
+     "\t\t\t   dp_rx_tm_thread_napi_poll, 64);\n"
+     "\tqdf_napi_enable(&rx_thread->napi);\n"
+     "}\n",
+     "static void dp_rx_tm_thread_napi_init(struct dp_rx_thread *rx_thread)\n"
+     "{\n"
+     "\tstruct net_device *dummy_nd;\n\n"
+     "#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))\n"
+     "\tqdf_net_if_create_dummy_if((struct qdf_net_if **)&rx_thread->netdev);\n"
+     "\tdummy_nd = rx_thread->netdev;\n"
+     "#else\n"
+     "\tdummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);\n"
+     "\t/* Todo - optimize to use only one dummy netdev for all thread napis */\n"
+     "\tqdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_nd);\n"
+     "#endif\n"
+     "\tqdf_netif_napi_add(dummy_nd, &rx_thread->napi,\n"
+     "\t\t\t   dp_rx_tm_thread_napi_poll, 64);\n"
+     "\tqdf_napi_enable(&rx_thread->napi);\n"
+     "}\n"),
+    ("wlan/qcacld-3.0/components/dp/core/src/wlan_dp_rx_thread.c",
+     "static void dp_rx_tm_thread_napi_deinit(struct dp_rx_thread *rx_thread)\n"
+     "{\n"
+     "\tstruct net_device *dummy_nd;\n\n"
+     "\tdummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);\n"
+     "\tqdf_net_if_destroy_dummy_if((struct qdf_net_if *)dummy_nd);\n\n"
+     "\tqdf_netif_napi_del(&rx_thread->napi);\n"
+     "}\n",
+     "static void dp_rx_tm_thread_napi_deinit(struct dp_rx_thread *rx_thread)\n"
+     "{\n"
+     "\tstruct net_device *dummy_nd;\n\n"
+     "\tdummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);\n"
+     "\tqdf_napi_disable(&rx_thread->napi);\n"
+     "\tqdf_netif_napi_del(&rx_thread->napi);\n"
+     "\tqdf_net_if_destroy_dummy_if((struct qdf_net_if *)dummy_nd);\n"
+     "#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))\n"
+     "\trx_thread->netdev = NULL;\n"
+     "#endif\n"
+     "}\n"),
 ]
 
 

@@ -91,6 +91,7 @@ nuwa 的引导输入与这里的官方 OS3.0.311.0 镜像逐字节相同；**运
 本移植保留上游 ACK 6.18.32 原生的调度、内存回收和功耗默认行为，不再叠加自定义调频器、选核规则或调优模块。
 
 - **WALT 兼容：** [k618_ports.py](../kernel-6.18/k618_ports.py) 将 vendor 开机脚本写入的 `walt` 调频器名映射到原版 `schedutil`，在标准 Linux EAS 下正常初始化调频；不加载 vendor WALT 模块（现有二进制面向其他 SoC，且依赖 SM8550 设备树中不存在的节点）。
+- **直接内存压缩（`memcomp`）：** [patches/memcomp-6.18.patch](../patches/memcomp-6.18.patch) 将 `nakixii/memcomp`（RFC v1）移植至 ACK 6.18.32（适配 `zs_obj_read_begin` / `zs_obj_write`、同步 `crypto_acomp`、每 CPU swap cluster 分配及 6.18 MM / shmem 接口），由 [k618_gki.sh](../kernel-6.18/k618_gki.sh) 启用 `CONFIG_MEMCOMP=y`、`CONFIG_ZSMALLOC=y` 并关闭 `CONFIG_ZRAM` / `CONFIG_ZSWAP`（默认压缩器 `zstd`）。传输位图存放于按 `si->type` 索引的外部数组 `swap_memcomp_transport[MAX_SWAPFILES]`，保持 `struct swap_info_struct` 及全部模块 KMI CRC 不变。
 - **已有厂商能力：** 选用自 madrid 官方 OTA 的 `mi_reclaim`、`mi_mtmr`、`perf_actuator` / `os_cpu_qi`（`/dev/xr_fbt`）以及 `mibbr` 按应用 TCP 策略，单项身份见[模块清单](../provenance/binary-modules.tsv)。
 - **TCP：** 内建 [BBR](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/ipv4/tcp_bbr.c)、[CUBIC](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/ipv4/tcp_cubic.c) 及 [fq](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/sched/sch_fq.c) / [fq_codel](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/sched/sch_fq_codel.c) 队列；全局默认 **CUBIC**，由 `mibbr.ko` 提供厂商应用策略。
 

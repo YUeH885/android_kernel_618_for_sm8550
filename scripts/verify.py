@@ -152,6 +152,8 @@ def main():
     config = (build / 'out-gki/.config').read_text()
     config_lines = config.splitlines()
     for option in ('CONFIG_KSU=y',
+                   'CONFIG_MEMCOMP=y', 'CONFIG_ZSMALLOC=y',
+                   '# CONFIG_ZRAM is not set', '# CONFIG_ZSWAP is not set',
                    'CONFIG_TCP_CONG_BBR=y', 'CONFIG_TCP_CONG_CUBIC=y',
                    'CONFIG_NET_SCH_FQ=y', 'CONFIG_NET_SCH_FQ_CODEL=y',
                    'CONFIG_DEFAULT_TCP_CONG="cubic"'):
@@ -167,6 +169,8 @@ def main():
     feature_checks = {
         'initramfs_last': 'k618 initramfs_last' in (source/'init/initramfs.c').read_text(),
         'walt_schedutil_compat': 'k618: "walt" maps to schedutil' in (source/'drivers/cpufreq/cpufreq.c').read_text(),
+        'memcomp': ((source/'mm/memcomp.c').is_file() and
+                    'swap_memcomp_transport' in (source/'include/linux/swap.h').read_text()),
     }
     check(all(feature_checks.values()), 'Missing configured source feature: ' + str(feature_checks))
     report = {

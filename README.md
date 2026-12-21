@@ -6,7 +6,7 @@
 
 [Download kernel packages](https://github.com/JiaqiLi404/android_kernel_618_for_sm8550/releases/tag/v6.18.32-nuwa.5) · Pre-release; physical-device validation is pending.
 
-Device: **Xiaomi 13 Pro / nuwa** (main target; both of its panel variants, 38 0c 0a and 42 02 0b, are handled) and **Xiaomi 13 / fuxi** (verified on HyperOS 4 `OS4.0.2.0.XMCCNXM`: display, touch, Wi-Fi, all 4 cameras + OIS, 4K60 video recording, and s2idle deep sleep). Driver adaptations for **Xiaomi 13 Ultra / ishtar** are included (second touch IRQ, M1 panel tuning and peak HDR, camera PHY, OIS and park lens, PM8008 camera PMIC, ToF sensor); `ishtar` and the `42 02 0b` panel have not been run on physical units yet. Software target: **NikoHyper / HyperOS 4** (`OS4.0.24.0.XEOCNXM` / `OS4.0.2.0.XMCCNXM`). Other ROM/vendor combinations require separate adaptation. Before installing, read the [usage notes](docs/BUILD.en.md#usage-notes) on the root manager and the boot screen.
+Device: **Xiaomi 13 Pro / nuwa** (main target; both of its panel variants, 38 0c 0a and 42 02 0b, are handled) and **Xiaomi 13 / fuxi** (verified on HyperOS 4 `OS4.0.2.0.XMCCNXM`: display, touch, Wi-Fi, all 4 cameras + OIS, 4K60 video recording, s2idle deep sleep, and `memcomp` with `zstd`). Driver adaptations for **Xiaomi 13 Ultra / ishtar** are included (second touch IRQ, M1 panel tuning and peak HDR, camera PHY, OIS and park lens, PM8008 camera PMIC, ToF sensor); `ishtar` and the `42 02 0b` panel have not been run on physical units yet. Software target: **NikoHyper / HyperOS 4** (`OS4.0.24.0.XEOCNXM` / `OS4.0.2.0.XMCCNXM`). Other ROM/vendor combinations require separate adaptation. Before installing, read the [usage notes](docs/BUILD.en.md#usage-notes) on the root manager and the boot screen.
 
 ## What we added
 
@@ -14,7 +14,7 @@ Device: **Xiaomi 13 Pro / nuwa** (main target; both of its panel variants, 38 0c
 |:--|:--|:--|
 | **Port 6.18 to SM8550** | Connect the newer kernel to the device's clock, UFS, USB, interconnect and power drivers | OnePlus driver foundation + MiCode device definitions; [driver origins](docs/PROVENANCE.en.md#drivers) |
 | **Integrate device and multimedia support** | Adapt display/composer, camera, video, DSP, touch/gestures and audio interfaces, including the 13 / 13 Ultra variants | Combine SM8850, SM8550 and Xiaomi sources and handle 6.18 API/ABI differences; [sources and adaptations](docs/PROVENANCE.en.md#drivers) |
-| **Match kernel, modules and boot images** | Produce a consistent module payload (405 modules), module-layer ramdisk, boot.img and AnyKernel3 package | 54 Xiaomi modules from official OTAs + rebuilt source modules; [firmware origins](docs/PROVENANCE.en.md#firmware) |
+| **Match kernel, modules and boot images** | Produce a consistent module payload (403 modules), module-layer ramdisk, boot.img and AnyKernel3 package | 54 Xiaomi modules from official OTAs + rebuilt source modules; [firmware origins](docs/PROVENANCE.en.md#firmware) |
 | **Make builds reproducible and inspectable** | Pin and fetch dependencies, check ABI and packaging, use all available CPU cores by default with optional cgroup resource caps | [Acquire inputs](docs/PROVENANCE.en.md#acquire) → [Build](docs/BUILD.en.md) → [Validate](docs/VALIDATION.en.md) |
 
 The main contribution is integrating these sources against one device interface and module ABI. Performance, power use and complete hardware behavior still require target-phone testing; see [validation scope](docs/VALIDATION.en.md#scope).
@@ -24,6 +24,8 @@ The main contribution is integrating these sources against one device interface 
 **Boot with the device's own ramdisk.** The kernel carries only the project's module layer (`/lib/modules`, its load lists and the batch loader) and unpacks it after the ramdisk the bootloader passes. The device's vendor_boot/init_boot ramdisk, or a recovery/TWRP ramdisk, stays in charge; only same-named module files and lists are replaced. [Sources and implementation](docs/PROVENANCE.en.md#drivers)
 
 **Vendor cpufreq compatibility.** The vendor boot scripts write `walt` into every CPU policy; the kernel maps `walt` to stock `schedutil` while keeping upstream Linux 6.18 energy-aware scheduling (EAS) and standard reclaim defaults intact. [Sources and implementation](docs/PROVENANCE.en.md#defaults)
+
+**In-memory page compression (`memcomp`).** Replaces `zram` with `nakixii/memcomp` ported to ACK 6.18.32 (`CONFIG_MEMCOMP=y`, `CONFIG_ZSMALLOC=y`, `CONFIG_ZRAM=n`, `CONFIG_ZSWAP=n`, default `zstd`), compressing reclaimed anonymous and shmem pages directly into `zsmalloc` while keeping `struct swap_info_struct` and all module KMI CRCs unchanged. [Sources and implementation](docs/PROVENANCE.en.md#defaults)
 
 ## Follow these steps
 

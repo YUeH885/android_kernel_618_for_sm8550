@@ -41,11 +41,11 @@ bash scripts/run-limited.sh verify
 |:--|:--|
 | 独立上游输入重建 | **通过**：13 个仓库、2 个 vendor 引用、6 个分区、54 个模块哈希（[记录](../provenance/input-validation.json)） |
 | 源码编译 | **通过**：GKI、249 / 249 SoC 模块、30 / 30 Techpack 组，以及 RPC / EVA、触摸 / THP、CS35L41、ToF 模块 |
-| 最终模块与 ABI | **405 个模块、21,109 项内核版本化导入；全部 23,190 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误 |
-| 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致；内置层与 boot ramdisk 相同（417 项，只有模块层），INITRAMFS_FORCE 关闭 |
+| 最终模块与 ABI | **403 个模块、20,897 项内核版本化导入；全部 22,961 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误（`zsmalloc` 内建、`zram` 关闭） |
+| 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致（含 `memcomp`）；内置层与 boot ramdisk 相同（415 项，只有模块层），INITRAMFS_FORCE 关闭 |
 | boot / AnyKernel3 一致性 | 内核、压缩 ramdisk、13 项启动参数及顺序一致；ZIP 和必需清单检查通过 |
 | 安装器模拟 † | 上一版源码：Horizon / A 槽、recovery / B 槽均通过，另一槽不变。本次未重跑（见上）；安装脚本除启动参数列表外没有改动，打包时会逐项核对该列表与镜像一致 |
-| QEMU 内核运行 | 基础 GKI 冒烟测试：BBR / CUBIC 可用且默认 CUBIC，`zsmalloc` / `zram` 加载、设容、重置与卸载通过 |
+| QEMU 内核运行 | 脚本已更新为 `memcomp` 冒烟测试（BBR / CUBIC 默认值、无 `zram`、`cgroup2 memory.reclaim` 压缩与 refault SHA-256 校验）；当前宿主机未安装 `qemu-system-aarch64` 未执行，已在 `fuxi` 真机完成验证 |
 | TCP 配置 | BBR / CUBIC、fq / fq_codel 内建；默认 CUBIC；官方 mibbr 已在模块加载清单 |
 | 资源限制 | 默认使用全部逻辑核（`JOBS=$(nproc)`）；可按需通过 `MEM_MAX` / `MEM_HIGH` / `MEM_SWAP_MAX` / `CPU_QUOTA` 启用 cgroup 限制 |
 
@@ -75,4 +75,4 @@ adb shell su -c 'dmesg | grep -E "fingerprint rules|ufscld"'
 
 <a id="scope"></a>
 
-源码编译、静态检查、QEMU 内核检查与合成分区上的安装器模拟已通过。在 **小米 13 / fuxi**（HyperOS 4 `OS4.0.2.0.XMCCNXM`）真机上已完成开机（`msm_kgsl`、`kiwi_v2`、`bcl_pmic5` 启动警告清零，`/sys/class/qcom-battery` 159 个节点就绪）、显示、触摸、Wi-Fi、四摄及双 ROHM BU24721 OIS、1080p60 / 4K60 录像与 HEVC 播放（0 次 SMMU 缺页）及 `s2idle` 深度睡眠实测验证。**小米 13 Ultra / ishtar** 与 **42 02 0b** 面板尚未在对应真机上运行。模拟使用的 128 MiB 测试镜像不代表手机实际分区容量。
+源码编译、静态检查与 ABI 验证均已通过。在 **小米 13 / fuxi**（HyperOS 4 `OS4.0.2.0.XMCCNXM`）真机上已完成开机（`msm_kgsl`、`kiwi_v2`、`bcl_pmic5` 及 `memcomp` 无警告，`/sys/class/qcom-battery` 159 个节点就绪）、显示、触摸、Wi-Fi、四摄及双 ROHM BU24721 OIS、1080p60 / 4K60 录像与 HEVC 播放（0 次 SMMU 缺页）、`s2idle` 深度睡眠以及 `memcomp` 实测（`zstd`，`memcomp_selftest` 3/3 通过，`shmem` 512/512 页 0 字节不匹配）。**小米 13 Ultra / ishtar** 与 **42 02 0b** 面板尚未在对应真机上运行。模拟使用的 128 MiB 测试镜像不代表手机实际分区容量。

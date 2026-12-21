@@ -108,6 +108,16 @@ grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig || { echo "k618_gki
 
 
 python3 -I $K618_DIR/k618_ports.py $W/common || exit 1
+MC_PATCH=$(readlink -f "$K618_DIR/../patches/memcomp-6.18.patch")
+if [ ! -f "$W/common/mm/memcomp.c" ]; then
+	[ -f "$MC_PATCH" ] || { echo "k618_gki: missing $MC_PATCH"; exit 1; }
+	git -C $W/common apply --check "$MC_PATCH" \
+		&& git -C $W/common apply "$MC_PATCH" \
+		&& echo "k618_gki: applied memcomp-6.18.patch" \
+		|| { echo "k618_gki: could not apply $MC_PATCH"; exit 1; }
+fi
+grep -q 'swap_memcomp_transport' $W/common/include/linux/swap.h \
+	|| { echo "k618_gki: memcomp patch incomplete in swap.h"; exit 1; }
 $M gki_defconfig > $O/../gki-config.log 2>&1
 # The modules the phone's second stage loads that are the kernel's own, not a vendor's: MTD (whose
 # block2mtd + mtdoops pair is the ROM's own kernel-oops area on the `oops` partition, with
@@ -118,6 +128,8 @@ GKI_MODS="MTD MTD_BLKDEVS MTD_BLOCK MTD_OOPS MTD_BLOCK2MTD MTD_OF_PARTS QCOM_PMI
 	  UCSI_PMIC_GLINK USB_EHSET_TEST_FIXTURE IR_SPI IIO_BUFFER_CB STM_PROTO_BASIC"
 $W/common/scripts/config --file $O/.config $(for c in $GKI_MODS; do echo -n " -m $c"; done)
 $W/common/scripts/config --file $O/.config -e KSU
+# Direct in-memory page compression (memcomp) replaces zram; zsmalloc is built-in (selected by MEMCOMP).
+$W/common/scripts/config --file $O/.config -d ZRAM -d ZSWAP -e MEMCOMP
 
 
 $W/common/scripts/config --file $O/.config --set-val LOG_BUF_SHIFT 17
@@ -132,6 +144,10 @@ $M olddefconfig >> $O/../gki-config.log 2>&1
 grep -q '^# CONFIG_STATIC_USERMODEHELPER is not set' $O/.config || echo "k618_gki: STATIC_USERMODEHELPER did not take"
 for c in $GKI_MODS; do grep -q "^CONFIG_$c=m" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
 grep -q '^CONFIG_KSU=y' $O/.config || echo "k618_gki: CONFIG_KSU did not take"
+grep -q '^CONFIG_MEMCOMP=y' $O/.config || { echo "k618_gki: CONFIG_MEMCOMP did not take"; exit 1; }
+grep -q '^CONFIG_ZSMALLOC=y' $O/.config || { echo "k618_gki: CONFIG_ZSMALLOC did not take"; exit 1; }
+grep -q '^# CONFIG_ZRAM is not set' $O/.config || { echo "k618_gki: CONFIG_ZRAM still enabled"; exit 1; }
+grep -q '^# CONFIG_ZSWAP is not set' $O/.config || { echo "k618_gki: CONFIG_ZSWAP still enabled"; exit 1; }
 grep -E '^CONFIG_DRM_DISPLAY_(HELPER|DP_HELPER)=' $O/.config | tr '\n' ' '; echo
 $M rustavailable > $O/../gki-rust.log 2>&1 || { echo "rust not available:"; tail -5 $O/../gki-rust.log; }
 grep -E '^CONFIG_(RUST|GENDWARFKSYMS|MODVERSIONS|LTO_NONE|LTO_CLANG_THIN)=' $O/.config | tr '\n' ' '; echo

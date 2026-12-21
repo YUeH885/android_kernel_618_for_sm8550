@@ -91,10 +91,10 @@ if [ -n "${BATCH:-}" ]; then
 	chmod 755 $T/rd/k618_umh
 	echo "k618_umh: $(stat -c %s $T/rd/k618_umh) bytes"
 fi
-# the modules: ours, and GKI's own that ours need (GKIMODS="<name> ...", default zram zsmalloc;
-# the second stage's cfg80211 needs rfkill, mac80211 libarc4)
+# the modules: ours, and GKI's own that ours need (GKIMODS="<name> ..."; zsmalloc is built-in
+# with CONFIG_MEMCOMP=y and CONFIG_ZRAM is disabled; cfg80211 needs rfkill, mac80211 libarc4)
 GK=
-for g in ${GKIMODS:-zram zsmalloc}; do
+for g in ${GKIMODS:-}; do
 	f=$(find $O -name "$g.ko" | head -1)
 	[ -n "$f" ] || { echo "GKIMODS: no $g.ko in $O"; exit 1; }
 	GK="$GK $f"

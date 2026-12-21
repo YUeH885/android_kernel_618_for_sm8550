@@ -229,7 +229,7 @@ fi
 
 [ -n "${MODOPTS:-}" ] && PO="$PO;$MODOPTS"
 [ -n "$S2" ] && TPMODS=${TPMODS:-1}		# a second-stage list needs the techpack modules in
-TPMODS="${TPMODS:-0}" GKIMODS="${GKIMODS:-zram zsmalloc rfkill libarc4 ${GKILOAD-tipc}}" PANICSIG=1 \
+TPMODS="${TPMODS:-0}" GKIMODS="${GKIMODS:-rfkill libarc4 ${GKILOAD-tipc}}" PANICSIG=1 \
 	EXTRA="$EX" FIRST="$FI" LAST="$LA" OPTS="$PO" CMDLINE="$CL" STAGE2="$S2" \
 	BATCH="$BA" MADRIDMODS="$XM" BATCH_ONLY="$BO" \
 	bash "$D/k618_bootimg.sh" "$@" || exit 1

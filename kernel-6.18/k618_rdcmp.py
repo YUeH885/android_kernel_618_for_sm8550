@@ -4,7 +4,8 @@ import hashlib, os, subprocess, sys, tempfile
 
 def files(img):
     d = tempfile.mkdtemp()
-    subprocess.run([sys.executable, "-I", os.path.join(os.environ.get("MKB", os.path.expanduser("~/xiaomi13-k618-build/home/mkbootimg")), "unpack_bootimg.py"),
+    default_mkb = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build/home/mkbootimg")
+    subprocess.run([sys.executable, "-I", os.path.join(os.environ.get("MKB", default_mkb), "unpack_bootimg.py"),
                     "--boot_img", img, "--out", d], check=True, capture_output=True)
     data = subprocess.run(["lz4", "-dcq", os.path.join(d, "ramdisk")], check=True, capture_output=True).stdout
     out, i = {}, 0

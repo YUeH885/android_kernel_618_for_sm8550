@@ -67,7 +67,8 @@ def run(args, cwd, path_dir, label):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--k618", default=os.environ.get("K618", os.path.expanduser("~/xiaomi13-k618-build/k618")))
+    default_k618 = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "build/k618")
+    ap.add_argument("--k618", default=os.environ.get("K618", default_k618))
     ap.add_argument("--tmp", default=None)
     a = ap.parse_args()
     dd = os.path.join(a.k618, "vendor/qcom/opensource/display-drivers")

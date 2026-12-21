@@ -10,14 +10,13 @@ used that we do not have yet stands out. Read only; the merged tree is left in /
 
 import collections
 import os
-import pwd
 import re
 import struct
 import subprocess
 import sys
 
 # Google's dtc and ufdt_apply_overlay, from the 6.12 workspace (env.sh: K618, NB)
-NB = os.environ.get("NB") or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "xiaomi13-k618-build")
+NB = os.environ.get("NB") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build")
 TOOLS = os.path.join(os.environ.get("K618") or os.path.join(NB, "k618"), "ws/prebuilts/kernel-build-tools/linux_musl-x86/bin")
 
 

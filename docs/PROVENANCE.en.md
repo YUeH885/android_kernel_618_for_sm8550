@@ -26,7 +26,7 @@ bash scripts/run-limited.sh bootstrap --check
 
 `bootstrap` fetches pinned sources and toolchains, applies the SoC patch, extracts official OTA partitions and verifies inputs. After **`Ready for bash scripts/run-limited.sh build`** and **`INPUT VALIDATION PASSED`**, continue to [BUILD](BUILD.en.md). By default `run-limited.sh` uses all available CPU cores without forced cgroup caps; set `MEM_MAX`/`MEM_HIGH`/`MEM_SWAP_MAX`/`CPU_QUOTA` if you want systemd cgroup limits enforced.
 
-The default workspace is created beneath the current Linux user's home and printed by the script. To customize it, first set `export BUILD_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/xiaomi13-k618"` and retain that variable for preparation, building and validation. Start with an empty directory; interrupted downloads can resume by rerunning `bootstrap` in the same workspace.
+The default build workspace is `build/` inside the repository (git-ignored) and printed by the script. To customize it (required if the repository is cloned under `/mnt/*`), first set `export BUILD_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/xiaomi13-k618"` and retain that variable for preparation, building and validation. Start with an empty directory; interrupted downloads can resume by rerunning `bootstrap` in the same workspace.
 
 ### How the inputs are assembled
 

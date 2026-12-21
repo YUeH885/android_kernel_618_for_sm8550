@@ -26,7 +26,7 @@ bash scripts/run-limited.sh bootstrap --check
 
 `bootstrap` 自动下载固定源码和工具链、应用 SoC 补丁、从官方 OTA 提取分区并校验。看到 **`Ready for bash scripts/run-limited.sh build`** 和 **`INPUT VALIDATION PASSED`** 后，依赖即已就绪，继续 [BUILD](BUILD.zh-CN.md)。`run-limited.sh` 默认使用全部逻辑核且不强制 cgroup 上限；如需限流可按需设置 `MEM_MAX` / `MEM_HIGH` / `MEM_SWAP_MAX` / `CPU_QUOTA`。
 
-工作区默认创建在当前 Linux 用户目录下，脚本会打印位置。自定义时，先设置 `export BUILD_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/xiaomi13-k618"`，后续准备、构建和验证保持同一变量。使用空目录；中断后可在同一工作区重跑 `bootstrap`。
+构建工作区默认创建在仓库内的 `build/` 目录（已加入 `.gitignore`），脚本运行时会打印位置。自定义时（或仓库位于 `/mnt/*` 时），先设置 `export BUILD_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/xiaomi13-k618"`，后续准备、构建和验证保持同一变量。使用空目录；中断后可在同一工作区重跑 `bootstrap`。
 
 ### 输入如何组装
 

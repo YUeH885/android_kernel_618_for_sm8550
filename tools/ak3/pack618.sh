@@ -7,7 +7,7 @@ set -euo pipefail
 img=$(readlink -f "$1")
 out=$(readlink -m "$2")
 here=$(dirname "$(readlink -f "$0")")
-mkb=${MKB:-${BUILD_ROOT:-$HOME/xiaomi13-k618-build}/home/mkbootimg}
+mkb=${MKB:-${BUILD_ROOT:-$(readlink -f "$here/../..")/build}/home/mkbootimg}
 [ -f "$img" ] || { echo "no such image: $img" >&2; exit 2; }
 [ -f "$mkb/unpack_bootimg.py" ] || { echo "no unpack_bootimg.py in $mkb (set MKB)" >&2; exit 2; }
 

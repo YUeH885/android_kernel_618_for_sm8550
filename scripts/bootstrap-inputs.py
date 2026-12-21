@@ -19,7 +19,7 @@ from inputlib.payload import open_ota
 PROJECT = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ['BUILD_ROOT']).resolve()
 SPEC = json.loads((PROJECT / 'provenance/input-sources.json').read_text())
-JOBS = min(4, max(1, int(os.environ.get('JOBS', '4'))))
+JOBS = max(1, int(os.environ.get('JOBS', str(os.cpu_count() or 4))))
 ENV = dict(os.environ, GIT_TERMINAL_PROMPT='0')
 MARKER = ROOT / '.xiaomi13-k618-upstream'
 
@@ -225,7 +225,8 @@ def verify():
     bison_data = ROOT/'k618/ws/prebuilts/build-tools/common/bison/m4sugar/m4sugar.m4'
     if not bison_data.is_file() or bison_data.stat().st_size == 0:
         raise RuntimeError('Missing shared Bison data; rerun bootstrap --only sources')
-    if sha(PROJECT/'assets/qemu-user-static.deb') != SPEC['qemu']['sha256']:
+    qemu_deb = PROJECT / 'assets/qemu-user-static.deb'
+    if qemu_deb.is_file() and sha(qemu_deb) != SPEC['qemu']['sha256']:
         raise RuntimeError('QEMU package hash mismatch')
     report['status'] = 'passed'
     (ROOT/'input-validation.json').write_text(json.dumps(report, indent=2)+'\n')
@@ -254,7 +255,8 @@ def main():
             print('[source] '+item['name'], flush=True)
             checkout(item)
         vendor_cache()
-        download(SPEC['qemu']['url'], PROJECT/'assets/qemu-user-static.deb', SPEC['qemu']['sha256'])
+        if os.environ.get('WITH_INSTALLER_QEMU') == '1':
+            download(SPEC['qemu']['url'], PROJECT/'assets/qemu-user-static.deb', SPEC['qemu']['sha256'])
     if args.only in ['firmware', 'all']:
         for command in ['fsck.erofs', 'lz4', 'cpio']:
             if not shutil.which(command):

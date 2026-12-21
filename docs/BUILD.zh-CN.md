@@ -10,7 +10,7 @@
 bash scripts/run-limited.sh build
 ```
 
-入口依次编译 GKI、SoC、Techpack 和设备专用模块，生成匹配 ramdisk / boot.img / ZIP，并自动执行静态校验。全程强制 **12 GiB 内存上限、10 GiB 高水位、1 GiB 交换上限、四核 CPU**，默认四任务；需要时用 `JOBS=2 bash scripts/run-limited.sh build` 降低并发。
+入口依次编译 GKI、SoC、Techpack 和设备专用模块，生成匹配 ramdisk / boot.img / ZIP，并自动执行静态校验。默认使用全部可用逻辑核（`JOBS=$(nproc)`），不强制施加 cgroup 上限；若发生 OOM 可通过 `JOBS=<n>` 降低并发，也可按需传入 `MEM_MAX`、`MEM_HIGH`、`MEM_SWAP_MAX` 或 `CPU_QUOTA` 启用 systemd cgroup v2 限制。
 
 | 输出 | 用途 |
 |:--|:--|
@@ -89,6 +89,6 @@ fastboot reboot
 |:--|:--|
 | 下载 / 哈希校验失败 | 保持同一工作区重跑 `bootstrap`；完整 OTA 备用方式见[依赖获取](PROVENANCE.zh-CN.md#firmware) |
 | 工作区非空且无项目标记 | 选择新的空 `BUILD_ROOT` |
-| cgroup 检查失败 | 启用 systemd / cgroup v2，继续使用受限入口 |
-| 编译错误 / 达到内存上限 | 看 `logs/<tag>/build.log` 首个错误；内存不足时保持硬上限并改用 `JOBS=2` |
+| cgroup 检查失败 | 仅在主动传入 `MEM_MAX` / `CPU_QUOTA` 等限制变量时需要 systemd / cgroup v2 |
+| 编译错误 / 发生 OOM | 看 `logs/<tag>/build.log` 首个错误；发生 OOM 时降低 `JOBS` 并发度，或按需设置 `MEM_MAX` |
 | 手机无法启动 | 恢复同槽位的匹配备份 boot |

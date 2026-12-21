@@ -90,11 +90,5 @@
     "touch/xiaomi": true,
     "available_second_stage_module_order": true
   },
-  "module_inventory_policy": "Only modules available in the selected 6.18 payload participate in the second-stage load order.",
-  "limits": {
-    "memory_max_gib": 12,
-    "memory_high_gib": 10,
-    "swap_max_gib": 1,
-    "cpu_cores": 4
-  }
+  "module_inventory_policy": "Only modules available in the selected 6.18 payload participate in the second-stage load order."
 }

@@ -10,7 +10,7 @@ Complete the [host setup and bootstrap in PROVENANCE](PROVENANCE.en.md#acquire) 
 bash scripts/run-limited.sh build
 ```
 
-The entry compiles GKI, SoC, Techpack and device modules, generates matching ramdisk/boot.img/ZIP packages, and runs static validation. It enforces **12 GiB memory max, 10 GiB high, 1 GiB swap max and four CPU cores**, with four jobs by default. Use `JOBS=2 bash scripts/run-limited.sh build` to reduce concurrency if needed.
+The entry compiles GKI, SoC, Techpack and device modules, generates matching ramdisk/boot.img/ZIP packages, and runs static validation. By default it runs with all available logical CPU cores (`JOBS=$(nproc)`) and no forced cgroup caps. Set `JOBS=<n>` to lower concurrency if an OOM occurs, and optionally pass `MEM_MAX`, `MEM_HIGH`, `MEM_SWAP_MAX`, or `CPU_QUOTA` to enforce systemd cgroup v2 limits.
 
 | Output | Purpose |
 |:--|:--|
@@ -89,6 +89,6 @@ fastboot reboot
 |:--|:--|
 | Download/hash failure | Rerun `bootstrap` in the same workspace; see the [full-OTA fallback](PROVENANCE.en.md#firmware) |
 | Nonempty workspace without a project marker | Select a new empty `BUILD_ROOT` |
-| cgroup check failure | Enable systemd/cgroup v2 and keep using the limited entry |
-| Compile error / memory cap reached | Check the first error in `logs/<tag>/build.log`; keep the hard cap and use `JOBS=2` for memory pressure |
+| cgroup check failure | Enable systemd/cgroup v2 when passing optional `MEM_MAX` / `CPU_QUOTA` limits |
+| Compile error / OOM | Check the first error in `logs/<tag>/build.log`; if OOM occurs, lower `JOBS` and optionally set `MEM_MAX` |
 | Phone does not boot | Restore the matching backup boot to the same slot |

@@ -43,7 +43,7 @@ $M olddefconfig > $OI/../gki-ir-config.log 2>&1
 grep -E '^CONFIG_(INITRAMFS_SOURCE|CMDLINE_EXTEND)=' $OI/.config
 ! grep -q '^CONFIG_INITRAMFS_FORCE=y' $OI/.config || { echo "INITRAMFS_FORCE is still on"; exit 1; }
 start=$(date +%s)
-$M -j${JOBS:-4} Image > $OI/../gki-ir-build.log 2>&1 || { tail -30 $OI/../gki-ir-build.log; echo "BUILD FAILED"; exit 1; }
+$M -j${JOBS:-$(nproc)} Image > $OI/../gki-ir-build.log 2>&1 || { tail -30 $OI/../gki-ir-build.log; echo "BUILD FAILED"; exit 1; }
 echo "built in $(( $(date +%s) - start )) s"
 # vmlinux.symvers is written again at every link: the exports and CRCs of this vmlinux, against the
 # vmlinux lines of out-gki's Module.symvers (out-gki keeps no vmlinux.symvers of its own)

@@ -13,7 +13,7 @@ bash scripts/run-limited.sh verify
 
 Expect **`BUILD AND PACKAGE VALIDATION PASSED`** and `OK` for every checksum. With a custom TAG, replace `dist/release` with the corresponding output directory.
 
-Optional installer emulation requires root, loop/mount and binfmt_misc support and uses temporary images:
+Optional installer emulation requires root, loop/mount and binfmt_misc support, plus bootstrapping with `WITH_INSTALLER_QEMU=1`, and uses temporary images:
 
 ```bash
 . scripts/project-env.sh
@@ -47,7 +47,7 @@ The table records the last complete run (bootstrap, build, `verify` and the QEMU
 | Installer emulation † | Previous tree: Horizon/slot A and recovery/slot B pass; inactive slot unchanged. Not re-run (see above); the installer script itself is unchanged apart from its command-line list, which the packer checks against the image |
 | Kernel runtime in QEMU | Base GKI smoke test: BBR/CUBIC available with CUBIC default, and `zsmalloc`/`zram` load, size, reset and unload cleanly |
 | TCP configuration | BBR/CUBIC and fq/fq_codel built in; CUBIC default; official mibbr in module load list |
-| Resource limits | Effective cgroup values confirm 12/10/1 GiB and four CPU cores |
+| Resource limits | Optional via `MEM_MAX`/`MEM_HIGH`/`MEM_SWAP_MAX`/`CPU_QUOTA`; all logical CPU cores (`JOBS=$(nproc)`) used by default |
 
 `verify` checks every staged module's versioned imports against the module or the kernel that provides each symbol ([k618_stage_crc.py](../kernel-6.18/k618_stage_crc.py), which the image build runs as well and which refuses an image on any mismatch), and that `mi_power` is in the batch.
 

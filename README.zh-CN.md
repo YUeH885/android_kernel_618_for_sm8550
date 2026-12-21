@@ -15,7 +15,7 @@
 | **6.18 内核移植到 SM8550** | 将较新内核与设备需要的时钟、UFS、USB、互联和电源驱动接起来 | 一加驱动基础 + MiCode 设备定义；[驱动来源](docs/PROVENANCE.zh-CN.md#drivers) |
 | **补齐设备与多媒体支持** | 适配显示 / 合成器、相机、视频、DSP、触摸 / 手势及音频接口，含 13 / 13 Ultra 的差异 | 组合 SM8850、SM8550 和小米公开源码，处理 6.18 API / ABI 差异；[来源与适配](docs/PROVENANCE.zh-CN.md#drivers) |
 | **匹配内核、模块和引导镜像** | 统一生成模块 payload（405 个模块）、模块层 ramdisk、boot.img 与 AnyKernel3 安装包 | 官方 OTA 中的 54 个小米模块 + 源码重编模块；[固件来源](docs/PROVENANCE.zh-CN.md#firmware) |
-| **可重建与可检查** | 固定依赖版本、自动获取输入、检查 ABI 和安装包；WSL 构建限制内存为 12 GiB | [依赖获取](docs/PROVENANCE.zh-CN.md#acquire) → [构建](docs/BUILD.zh-CN.md) → [验证](docs/VALIDATION.zh-CN.md) |
+| **可重建与可检查** | 固定依赖版本、自动获取输入、检查 ABI 和安装包；默认使用全部逻辑核，支持按需启用 cgroup 资源限制 | [依赖获取](docs/PROVENANCE.zh-CN.md#acquire) → [构建](docs/BUILD.zh-CN.md) → [验证](docs/VALIDATION.zh-CN.md) |
 
 项目的核心是将这些来源组合并适配到同一套设备接口与模块 ABI。性能、功耗及全部硬件功能仍需在目标手机验证，详见[验证范围](docs/VALIDATION.zh-CN.md#scope)。
 

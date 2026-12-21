@@ -8,7 +8,7 @@
 
 ## 1 · 准备宿主并取得全部依赖
 
-使用 **Ubuntu 26.04 x86_64 / WSL2**，开启 systemd 与 cgroup v2，准备至少 **80 GiB Linux 可用磁盘空间**。构建工作区须在原生 Linux 文件系统中，项目和工作区路径均不能含空格。宿主需为受限的 12 GiB 进程组及其他应用留出内存。
+使用 **Ubuntu 26.04 x86_64 / WSL2**（或其他现代 x86_64 Linux 宿主），准备至少 **80 GiB Linux 可用磁盘空间**。构建工作区须在原生 Linux 文件系统中，项目和工作区路径均不能含空格。仅在主动启用 `MEM_MAX` / `CPU_QUOTA` 资源限制时需要 systemd 与 cgroup v2。
 
 在项目根目录的 Linux shell 中安装依赖：
 
@@ -24,7 +24,7 @@ bash scripts/run-limited.sh bootstrap
 bash scripts/run-limited.sh bootstrap --check
 ```
 
-`bootstrap` 自动下载固定源码和工具链、应用 SoC 补丁、从官方 OTA 提取分区并校验。看到 **`Ready for bash scripts/run-limited.sh build`** 和 **`INPUT VALIDATION PASSED`** 后，依赖即已就绪，继续 [BUILD](BUILD.zh-CN.md)。全过程强制 **12 GiB 内存上限 / 10 GiB 高水位 / 1 GiB 交换上限 / 四核 CPU**；限制不生效时入口会退出。
+`bootstrap` 自动下载固定源码和工具链、应用 SoC 补丁、从官方 OTA 提取分区并校验。看到 **`Ready for bash scripts/run-limited.sh build`** 和 **`INPUT VALIDATION PASSED`** 后，依赖即已就绪，继续 [BUILD](BUILD.zh-CN.md)。`run-limited.sh` 默认使用全部逻辑核且不强制 cgroup 上限；如需限流可按需设置 `MEM_MAX` / `MEM_HIGH` / `MEM_SWAP_MAX` / `CPU_QUOTA`。
 
 工作区默认创建在当前 Linux 用户目录下，脚本会打印位置。自定义时，先设置 `export BUILD_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/xiaomi13-k618"`，后续准备、构建和验证保持同一变量。使用空目录；中断后可在同一工作区重跑 `bootstrap`。
 
@@ -67,7 +67,7 @@ bash scripts/run-limited.sh bootstrap --check
 
 **ROM 读取的功耗、存储与显示节点：** `mi_power`（[k618_mi_power.c](../kernel-6.18/k618_mi_power.c)，以原厂模块名编译）提供 `/sys/class/power_debug/temp_aware`：PowerKeeper 的低温处理写它，mi_thermald 和相机服务读它（照原厂：初值 10，只保存写入的 1-9）。UFS 主机新增 `ufs_monitor`（读写延迟统计，只在主机侧），并在原厂驱动支持的 KIOXIA 型号上提供 `ufscld`（厂商碎片整理，设备命令与原厂相同）；[k618_ufs.py](../kernel-6.18/k618_ufs.py) 把 [k618_ufs_mi.c](../kernel-6.18/k618_ufs_mi.c) 加入 ufs-qcom，`ufs_qcom.k618_cld=0` / `ufs_qcom.k618_ufs_monitor=0` 可去掉这些节点。显示接口新增 `/sys/hwconf/hw_mon` 与 `hw_mon_info_no_clear`（以 JSON 给出显示使用统计：亮屏时长、各刷新率时长、开机时长和面板编号有计数，其余键保持原厂初值 0）。充电驱动重新编入无线充电部分（`CONFIG_MI_WIRELESS=y`：反向充电、无线芯片固件与状态，以及 mi_thermald 写入的 `wlscharge_control_limit`），并去掉 fuxi 源码中每个固件字节一行的日志。
 
-**固定工具链：** [Clang r584948c](https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+/4a7d0a5e443c27d8f68fbd46abfab464e1355a69), [Rust 1.91.1.p3](https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-x86/+/a04f70c5179f23eff11c58cb480acee4afb1334b), [clang-tools / bindgen](https://android.googlesource.com/platform/prebuilts/clang-tools/+/4155cb466dcd9b53c6f873829c53aa6f905449dd), [kernel-build-tools / pahole](https://android.googlesource.com/kernel/prebuilts/build-tools/+/78af2daf5d9d36fc6e1ddb28ee0d7b6516709eb4), [build-tools](https://android.googlesource.com/platform/prebuilts/build-tools/+/e25d4821f50af3f6e0b87d7751dfd27037445fe5)。`bootstrap` 选取所需 Linux 目录，并下载用于可选安装器模拟的 [QEMU 8.2.2 static](https://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.18_amd64.deb)。编译不使用任意系统 Clang 替代这些输入；build-tools 同时获取 Bison 所需的 `common/bison` 共享数据。
+**固定工具链：** [Clang r584948c](https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+/4a7d0a5e443c27d8f68fbd46abfab464e1355a69), [Rust 1.91.1.p3](https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-x86/+/a04f70c5179f23eff11c58cb480acee4afb1334b), [clang-tools / bindgen](https://android.googlesource.com/platform/prebuilts/clang-tools/+/4155cb466dcd9b53c6f873829c53aa6f905449dd), [kernel-build-tools / pahole](https://android.googlesource.com/kernel/prebuilts/build-tools/+/78af2daf5d9d36fc6e1ddb28ee0d7b6516709eb4), [build-tools](https://android.googlesource.com/platform/prebuilts/build-tools/+/e25d4821f50af3f6e0b87d7751dfd27037445fe5)。`bootstrap` 选取所需 Linux 目录；仅在设置 `WITH_INSTALLER_QEMU=1` 时下载用于可选安装器模拟的 [QEMU 8.2.2 static](https://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.18_amd64.deb)。编译不使用任意系统 Clang 替代这些输入；build-tools 同时获取 Bison 所需的 `common/bison` 共享数据。
 
 
 <a id="firmware"></a>

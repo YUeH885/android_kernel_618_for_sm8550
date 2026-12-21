@@ -4,7 +4,7 @@ set -euo pipefail
 [ "${K618_LIMITS_VERIFIED:-}" = 1 ] || { echo 'Use bash scripts/run-limited.sh build to enforce resource limits.' >&2; exit 2; }
 . "$(dirname -- "${BASH_SOURCE[0]}")/project-env.sh"
 [ -f "$BUILD_ROOT/.xiaomi13-k618-ready" ] || { echo 'Prepare inputs with bash scripts/run-limited.sh bootstrap (or prepare for offline caches).' >&2; exit 2; }
-JOBS=${JOBS:-4}
+JOBS=${JOBS:-$(nproc)}
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo 'JOBS must be positive' >&2; exit 2; }
 TAG=${TAG:-release}
 [[ "$TAG" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Invalid TAG' >&2; exit 2; }

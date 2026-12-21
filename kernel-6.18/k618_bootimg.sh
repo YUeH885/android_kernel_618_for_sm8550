@@ -76,7 +76,7 @@ if [ -n "$MARKS$PANICSIG$EXTRA" ]; then
 	# through anyway would load with "no symbol version for ..." and no CRC check at all
 	XS=; [ -f $S/Module.symvers ] && XS="KBUILD_EXTRA_SYMBOLS=$S/Module.symvers"
 	PATH=$CLANG:${R:+$R/bin:}$TOOLS:/usr/bin:/bin KBUILD_GENDWARFKSYMS_STABLE=1 \
-		make -C $W/common O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 M=$MD $XS -j4 modules > $MD/build.log 2>&1 || { tail $MD/build.log; exit 1; }
+		make -C $W/common O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 M=$MD $XS -j${JOBS:-$(nproc)} modules > $MD/build.log 2>&1 || { tail $MD/build.log; exit 1; }
 	MK=$(ls $MD/*.ko)
 fi
 # BATCH=1 (with STAGE2): the second-stage modules are not put in init's list at all. They go into

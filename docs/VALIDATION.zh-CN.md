@@ -13,7 +13,7 @@ bash scripts/run-limited.sh verify
 
 预期看到 **`BUILD AND PACKAGE VALIDATION PASSED`**，哈希检查全部为 `OK`。自定义 TAG 时，把 `dist/release` 换成相应输出目录。
 
-可选安装器模拟需要 root、loop / mount 和 binfmt_misc 支持，使用临时镜像：
+可选安装器模拟需要 root、loop / mount 和 binfmt_misc 支持（并在 `bootstrap` 时设置 `WITH_INSTALLER_QEMU=1`），使用临时镜像：
 
 ```bash
 . scripts/project-env.sh
@@ -47,7 +47,7 @@ bash scripts/run-limited.sh verify
 | 安装器模拟 † | 上一版源码：Horizon / A 槽、recovery / B 槽均通过，另一槽不变。本次未重跑（见上）；安装脚本除启动参数列表外没有改动，打包时会逐项核对该列表与镜像一致 |
 | QEMU 内核运行 | 基础 GKI 冒烟测试：BBR / CUBIC 可用且默认 CUBIC，`zsmalloc` / `zram` 加载、设容、重置与卸载通过 |
 | TCP 配置 | BBR / CUBIC、fq / fq_codel 内建；默认 CUBIC；官方 mibbr 已在模块加载清单 |
-| 资源限制 | 实际 cgroup 值确认 12 / 10 / 1 GiB、四核配额 |
+| 资源限制 | 默认使用全部逻辑核（`JOBS=$(nproc)`）；可按需通过 `MEM_MAX` / `MEM_HIGH` / `MEM_SWAP_MAX` / `CPU_QUOTA` 启用 cgroup 限制 |
 
 `verify` 会把启动盘里每个模块的每项版本化导入，与提供该符号的模块或内核逐项核对（[k618_stage_crc.py](../kernel-6.18/k618_stage_crc.py)；生成镜像时也会运行，有一项不匹配就不出镜像），并检查 `mi_power` 在批量加载清单中。
 

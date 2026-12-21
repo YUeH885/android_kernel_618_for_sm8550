@@ -196,6 +196,7 @@ def main():
         'parallel_dag_loader': 'parallel DAG (' in (project/'kernel-6.18/k618_load.c').read_text(),
         'memcomp': ((source/'mm/memcomp.c').is_file() and
                     'swap_memcomp_transport' in (source/'include/linux/swap.h').read_text()),
+        'zstd_page_fast': 'ZSTD_PAGE_LEVEL' in (source/'crypto/zstd.c').read_text(),
     }
     check(all(feature_checks.values()), 'Missing configured source feature: ' + str(feature_checks))
     report = {

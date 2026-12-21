@@ -62,6 +62,160 @@ done:
 ])
 
 
+# SM8550 (kalama) exposes EPSS registers under /soc/qcom,cpufreq-hw without a /soc/walt child
+# node. The 6.18 sched-walt module blocks in walt_init_cycle_counter() until /soc/walt populates
+# a qcom,epss device, so synthesize /soc/walt/qcom,walt-epss from /soc/qcom,cpufreq-hw before
+# sysfs and platform population while keeping struct device_node and KMI CRCs unchanged.
+change("walt_epss_dt", [
+    ("drivers/of/base.c", """void __init of_core_init(void)
+{
+\tstruct device_node *np;
+
+\tof_platform_register_reconfig_notifier();
+""",
+     """static void __init k618_add_walt_epss_node(void)
+{
+\tstatic const __be32 one_cell = cpu_to_be32(1);
+\tstatic const char compat_str[] = "qcom,epss";
+\tstatic const char status_str[] = "okay";
+\tstatic const char walt_name[] = "walt";
+\tstatic const char epss_name[] = "qcom,walt-epss";
+\tstatic const char empty_val[] = "";
+\tstruct device_node *soc, *cpufreq, *walt, *epss;
+\tstruct property *reg_src, *addr_src, *size_src;
+\tstruct property *p_wname, *p_ac, *p_sc, *p_ranges;
+\tstruct property *p_ename, *p_compat, *p_reg, *p_status;
+\tunsigned long flags;
+\tvoid *reg_val;
+
+\tif (!of_root)
+\t\treturn;
+\twalt = of_find_node_by_path("/soc/walt");
+\tif (walt) {
+\t\tof_node_put(walt);
+\t\treturn;
+\t}
+\tsoc = of_find_node_by_path("/soc");
+\tif (!soc)
+\t\treturn;
+\tcpufreq = of_get_compatible_child(soc, "qcom,cpufreq-epss");
+\tif (!cpufreq) {
+\t\tof_node_put(soc);
+\t\treturn;
+\t}
+\treg_src = of_find_property(cpufreq, "reg", NULL);
+\tif (!reg_src || !reg_src->value || !reg_src->length) {
+\t\tof_node_put(cpufreq);
+\t\tof_node_put(soc);
+\t\treturn;
+\t}
+\taddr_src = of_find_property(soc, "#address-cells", NULL);
+\tsize_src = of_find_property(soc, "#size-cells", NULL);
+
+\twalt = kzalloc(sizeof(*walt), GFP_KERNEL);
+\tepss = kzalloc(sizeof(*epss), GFP_KERNEL);
+\tp_wname = kzalloc(sizeof(*p_wname), GFP_KERNEL);
+\tp_ac = kzalloc(sizeof(*p_ac), GFP_KERNEL);
+\tp_sc = kzalloc(sizeof(*p_sc), GFP_KERNEL);
+\tp_ranges = kzalloc(sizeof(*p_ranges), GFP_KERNEL);
+\tp_ename = kzalloc(sizeof(*p_ename), GFP_KERNEL);
+\tp_compat = kzalloc(sizeof(*p_compat), GFP_KERNEL);
+\tp_reg = kzalloc(sizeof(*p_reg), GFP_KERNEL);
+\tp_status = kzalloc(sizeof(*p_status), GFP_KERNEL);
+\treg_val = kmemdup(reg_src->value, reg_src->length, GFP_KERNEL);
+\tif (!walt || !epss || !p_wname || !p_ac || !p_sc || !p_ranges ||
+\t    !p_ename || !p_compat || !p_reg || !p_status || !reg_val) {
+\t\tkfree(reg_val);
+\t\tkfree(p_status);
+\t\tkfree(p_reg);
+\t\tkfree(p_compat);
+\t\tkfree(p_ename);
+\t\tkfree(p_ranges);
+\t\tkfree(p_sc);
+\t\tkfree(p_ac);
+\t\tkfree(p_wname);
+\t\tkfree(epss);
+\t\tkfree(walt);
+\t\tof_node_put(cpufreq);
+\t\tof_node_put(soc);
+\t\treturn;
+\t}
+
+\t/* /soc/walt has no compatible so default platform populate leaves it for sched-walt */
+\tof_node_init(walt);
+\twalt->name = walt_name;
+\twalt->full_name = walt_name;
+\twalt->parent = soc;
+
+\tp_wname->name = "name";
+\tp_wname->length = sizeof(walt_name);
+\tp_wname->value = (void *)walt_name;
+
+\tp_ac->name = "#address-cells";
+\tp_ac->length = addr_src ? addr_src->length : sizeof(one_cell);
+\tp_ac->value = addr_src ? addr_src->value : (void *)&one_cell;
+
+\tp_sc->name = "#size-cells";
+\tp_sc->length = size_src ? size_src->length : sizeof(one_cell);
+\tp_sc->value = size_src ? size_src->value : (void *)&one_cell;
+
+\tp_ranges->name = "ranges";
+\tp_ranges->length = 0;
+\tp_ranges->value = (void *)empty_val;
+
+\tp_wname->next = p_ac;
+\tp_ac->next = p_sc;
+\tp_sc->next = p_ranges;
+\twalt->properties = p_wname;
+
+\tof_node_init(epss);
+\tepss->name = epss_name;
+\tepss->full_name = epss_name;
+\tepss->parent = walt;
+
+\tp_ename->name = "name";
+\tp_ename->length = sizeof(epss_name);
+\tp_ename->value = (void *)epss_name;
+
+\tp_compat->name = "compatible";
+\tp_compat->length = sizeof(compat_str);
+\tp_compat->value = (void *)compat_str;
+
+\tp_reg->name = "reg";
+\tp_reg->length = reg_src->length;
+\tp_reg->value = reg_val;
+
+\tp_status->name = "status";
+\tp_status->length = sizeof(status_str);
+\tp_status->value = (void *)status_str;
+
+\tp_ename->next = p_compat;
+\tp_compat->next = p_reg;
+\tp_reg->next = p_status;
+\tepss->properties = p_ename;
+
+\twalt->child = epss;
+\traw_spin_lock_irqsave(&devtree_lock, flags);
+\twalt->sibling = soc->child;
+\tsoc->child = walt;
+\traw_spin_unlock_irqrestore(&devtree_lock, flags);
+
+\tpr_info("k618 walt_epss_dt: added /soc/walt/qcom,walt-epss (%d bytes reg)\\n",
+\t\treg_src->length);
+\tof_node_put(cpufreq);
+\tof_node_put(soc);
+}
+
+void __init of_core_init(void)
+{
+\tstruct device_node *np;
+
+\tk618_add_walt_epss_node();
+\tof_platform_register_reconfig_notifier();
+""", 1),
+])
+
+
 def apply_change(root, name, edits):
     files = {}
     for rel, _, _, _ in edits:

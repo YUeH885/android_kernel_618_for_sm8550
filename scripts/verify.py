@@ -89,9 +89,14 @@ def main():
     missing_devices = [m for m in device_modules if m not in modules or m not in batch_list]
     check(not missing_devices, 'Device driver modules missing from the batch: ' + ', '.join(missing_devices))
     # Modules built from the project's sources into the batch (k618_timg.sh MIPOWER=1).
-    project_modules = ['mi_power.ko']
+    project_modules = ['mi_power.ko', 'k618_mi_shim.ko']
     missing_project = [m for m in project_modules if m not in modules or m not in batch_list]
     check(not missing_project, 'Project modules missing from the batch: ' + ', '.join(missing_project))
+    walt_modules = ['rtg.ko', 'sched-walt.ko']
+    missing_walt = [m for m in walt_modules if m not in modules or m not in batch_list]
+    check(not missing_walt, 'WALT modules missing from the batch: ' + ', '.join(missing_walt))
+    check('walt_compat=1' not in files['lib/modules/modules.options'].decode(),
+          'walt_compat=1 must be disabled when sched-walt.ko is staged')
     # Use the original port's ELF decoder, but enforce failure instead of merely reporting.
     decoder_path = project / 'kernel-6.18/k618_kmi_check.py'
     namespace = {'__name__': 'kmi_decoder'}
@@ -169,6 +174,7 @@ def main():
     feature_checks = {
         'initramfs_last': 'k618 initramfs_last' in (source/'init/initramfs.c').read_text(),
         'walt_schedutil_compat': 'k618: "walt" maps to schedutil' in (source/'drivers/cpufreq/cpufreq.c').read_text(),
+        'walt_epss_dt': 'k618 walt_epss_dt' in (source/'drivers/of/base.c').read_text(),
         'memcomp': ((source/'mm/memcomp.c').is_file() and
                     'swap_memcomp_transport' in (source/'include/linux/swap.h').read_text()),
     }

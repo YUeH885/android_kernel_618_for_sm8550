@@ -32,7 +32,7 @@ bash scripts/run-limited.sh bootstrap --check
 
 1. 获取下表的 **13 个源码 / 工具链仓库**和 **2 个 vendor 引用**。
 2. 在一加 SoC 基础上应用 [soc-sm8550.patch](../patches/soc-sm8550.patch)，核对目标源码树，再组装 vendor 源码。补丁涉及 **229 个文件**，来源与树哈希见 [soc-baseline.json](../provenance/soc-baseline.json)。
-3. 从两个官方 OTA 提取下表的 **6 个分区**，解包 ramdisk / EROFS，并核对 **54 个选用小米模块**的[单项哈希](../provenance/binary-modules.tsv)。
+3. 从两个官方 OTA 提取下表的 **6 个分区**，解包 ramdisk / EROFS，并核对 **56 个选用小米模块**的[单项哈希](../provenance/binary-modules.tsv)。
 
 这条路线直接生成完整工作区。三个 `assets/*.tar.zst` 是这些输入的可选离线缓存；已持有缓存时，可用 `bash scripts/run-limited.sh prepare` 代替 `bootstrap`，按 [SHA256SUMS](../assets/SHA256SUMS) 校验解包；SoC 源码树或 ToF 源码早于当前输入的缓存会被拒绝。
 
@@ -42,7 +42,7 @@ bash scripts/run-limited.sh bootstrap --check
 
 | 输入来源 | 用于本项目 | 适配 / 实现 |
 |:--|:--|:--|
-| [ACK 6.18.32 / Android 17](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d) | GKI 核心、内核模块 | [6.18 API / 配置与 root 集成](../kernel-6.18/k618_gki.sh)、[walt→schedutil 兼容](../kernel-6.18/k618_ports.py) |
+| [ACK 6.18.32 / Android 17](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d) | GKI 核心、内核模块 | [6.18 API / 配置与 root 集成](../kernel-6.18/k618_gki.sh)、[`/soc/walt` EPSS DT 合成](../kernel-6.18/k618_ports.py) |
 | [OnePlus SM8850 kernel](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850/tree/fc30e54174d254ff7f33622a9278e4435f6718d2) + [MiCode fuxi-t-oss](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/7fad87dc178d09489b74a714e4a525d56f546855) | SM8550 时钟、TLMM、互联、UFS / ICE、USB、设备定义、DSP RPC、13 Ultra 的 PM8008 相机电源，以及 ROM 读取的 UFS 与充电节点 | [SoC 基线补丁](../patches/soc-sm8550.patch)、[设备适配](../kernel-6.18/k618_kalama.py)、[RPC](../kernel-6.18/k618_rpc515.sh)、[PM8008 导入](../kernel-6.18/k618_fuxi_mods.py)、[UFS 节点](../kernel-6.18/k618_ufs.py)、[充电](../kernel-6.18/k618_mi_charger.py) |
 | [OnePlus SM8850 modules](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850/tree/5ab2a689ff87d7d28c511f1762cf41c1b90d965a) | 显示、相机、GPU、音频、WLAN、NFC 和数据通路；保留对应 vendor/qcom、oplus、nxp、st 源码目录 | [组件选取](../kernel-6.18/k618_tp_get.sh)、[6.18 / vendor ABI 适配与 SM8550 GPU / WLAN / 相机修复](../kernel-6.18/k618_tp_fix.py) |
 | [OnePlus SM8550 modules](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8550/tree/f3cc5d4de0e01dae3a935755367cc43f43c09761) | video-driver 与 eva-kernel，匹配本设备的视频 / EVA 接口 | [源码组合与兼容处理](../kernel-6.18/k618_tp_fix.py) |
@@ -90,7 +90,7 @@ nuwa 的引导输入与这里的官方 OS3.0.311.0 镜像逐字节相同；**运
 
 本移植保留上游 ACK 6.18.32 原生的调度、内存回收和功耗默认行为，不再叠加自定义调频器、选核规则或调优模块。
 
-- **WALT 兼容：** [k618_ports.py](../kernel-6.18/k618_ports.py) 将 vendor 开机脚本写入的 `walt` 调频器名映射到原版 `schedutil`，在标准 Linux EAS 下正常初始化调频；不加载 vendor WALT 模块（现有二进制面向其他 SoC，且依赖 SM8550 设备树中不存在的节点）。
+- **WALT 调度器：** [k618_ports.py](../kernel-6.18/k618_ports.py) 在 `of_core_init()` 阶段从 `/soc/qcom,cpufreq-hw` 复制 EPSS 寄存器表合成 `/soc/walt/qcom,walt-epss`（`compatible = "qcom,epss"`），无需开启 `CONFIG_OF_DYNAMIC`，保持 `struct device_node` 及全量 KMI CRC 不变；批量加载清单纳入 `madrid` 6.18 的 `rtg.ko` 与 `sched-walt.ko`，配合 [k618_mi_shim.c](../kernel-6.18/k618_mi_shim.c) 提供 `mi_dflt_schedule_hook`、SM8550 `init.kernel.post_boot-kalama.sh` 的 `input_boost`→`touch_boost`/`powerkey_boost` 透明转发及 `libqti-perfd.so` 所需的 `sched_roottg_control` 兼容节点，同时自动关闭 `k618_probe` 的 `walt_compat=1` 空壳并保留 [k618_gki.sh](../kernel-6.18/k618_gki.sh) 中无 WALT 时的 `walt`→`schedutil` 回退。
 - **直接内存压缩（`memcomp`）：** [patches/memcomp-6.18.patch](../patches/memcomp-6.18.patch) 将 `nakixii/memcomp`（RFC v1）移植至 ACK 6.18.32（适配 `zs_obj_read_begin` / `zs_obj_write`、同步 `crypto_acomp`、每 CPU swap cluster 分配及 6.18 MM / shmem 接口），由 [k618_gki.sh](../kernel-6.18/k618_gki.sh) 启用 `CONFIG_MEMCOMP=y`、`CONFIG_ZSMALLOC=y` 并关闭 `CONFIG_ZRAM` / `CONFIG_ZSWAP`（默认压缩器 `zstd`）。传输位图存放于按 `si->type` 索引的外部数组 `swap_memcomp_transport[MAX_SWAPFILES]`，保持 `struct swap_info_struct` 及全部模块 KMI CRC 不变。
 - **已有厂商能力：** 选用自 madrid 官方 OTA 的 `mi_reclaim`、`mi_mtmr`、`perf_actuator` / `os_cpu_qi`（`/dev/xr_fbt`）以及 `mibbr` 按应用 TCP 策略，单项身份见[模块清单](../provenance/binary-modules.tsv)。
 - **TCP：** 内建 [BBR](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/ipv4/tcp_bbr.c)、[CUBIC](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/ipv4/tcp_cubic.c) 及 [fq](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/sched/sch_fq.c) / [fq_codel](https://android.googlesource.com/kernel/common/+/ff4a6c3bb0f471a9dd186293a47b62c83829b97d/net/sched/sch_fq_codel.c) 队列；全局默认 **CUBIC**，由 `mibbr.ko` 提供厂商应用策略。

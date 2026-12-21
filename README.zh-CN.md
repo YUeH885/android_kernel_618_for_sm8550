@@ -14,7 +14,7 @@
 |:--|:--|:--|
 | **6.18 内核移植到 SM8550** | 将较新内核与设备需要的时钟、UFS、USB、互联和电源驱动接起来 | 一加驱动基础 + MiCode 设备定义；[驱动来源](docs/PROVENANCE.zh-CN.md#drivers) |
 | **补齐设备与多媒体支持** | 适配显示 / 合成器、相机、视频、DSP、触摸 / 手势及音频接口，含 13 / 13 Ultra 的差异 | 组合 SM8850、SM8550 和小米公开源码，处理 6.18 API / ABI 差异；[来源与适配](docs/PROVENANCE.zh-CN.md#drivers) |
-| **匹配内核、模块和引导镜像** | 统一生成模块 payload（403 个模块）、模块层 ramdisk、boot.img 与 AnyKernel3 安装包 | 官方 OTA 中的 54 个小米模块 + 源码重编模块；[固件来源](docs/PROVENANCE.zh-CN.md#firmware) |
+| **匹配内核、模块和引导镜像** | 统一生成模块 payload（406 个模块）、模块层 ramdisk、boot.img 与 AnyKernel3 安装包 | 官方 OTA 中的 56 个小米模块 + 源码重编模块；[固件来源](docs/PROVENANCE.zh-CN.md#firmware) |
 | **可重建与可检查** | 固定依赖版本、自动获取输入、检查 ABI 和安装包；默认使用全部逻辑核，支持按需启用 cgroup 资源限制 | [依赖获取](docs/PROVENANCE.zh-CN.md#acquire) → [构建](docs/BUILD.zh-CN.md) → [验证](docs/VALIDATION.zh-CN.md) |
 
 项目的核心是将这些来源组合并适配到同一套设备接口与模块 ABI。性能、功耗及全部硬件功能仍需在目标手机验证，详见[验证范围](docs/VALIDATION.zh-CN.md#scope)。
@@ -23,7 +23,7 @@
 
 **沿用设备自己的启动盘。** 内核只内置本项目的模块层（`/lib/modules`、加载清单和批量加载器），并在 bootloader 交来的 ramdisk 之后解包。设备自己的 vendor_boot / init_boot ramdisk，或 recovery / TWRP 的 ramdisk 照常运行，只有同名模块文件和清单被替换。[来源与实现](docs/PROVENANCE.zh-CN.md#drivers)
 
-**vendor 调频兼容。** vendor 开机脚本向每个 CPU 策略写入的 `walt` 会被内核映射到原版 `schedutil`，其余调度（EAS）与内存回收保持 Linux 6.18 上游默认行为。[来源与实现](docs/PROVENANCE.zh-CN.md#defaults)
+**WALT 调度器集成。** 在内核早期 OF 初始化阶段从 SM8550 原厂 `/soc/qcom,cpufreq-hw` 复制 EPSS 寄存器表合成 `/soc/walt/qcom,walt-epss`（保持 KMI 布局不变），配合 `k618_mi_shim.ko`（提供 `mi_dflt_schedule_hook`、SM8550 `input_boost` 透传别名与 `sched_roottg_control` 兼容节点）加载 `madrid` 6.18 的 `rtg.ko` 与 `sched-walt.ko`，同时保留无 WALT 模块时的 `walt`→`schedutil` 回退。[来源与实现](docs/PROVENANCE.zh-CN.md#defaults)
 
 **直接内存压缩（`memcomp`）。** 将 `nakixii/memcomp` 移植至 ACK 6.18.32 并替代 `zram`（`CONFIG_MEMCOMP=y`、`CONFIG_ZSMALLOC=y`、`CONFIG_ZRAM=n`、`CONFIG_ZSWAP=n`，默认 `zstd`），在回收路径直接压缩匿名页与 shmem 页至 `zsmalloc`，同时保持 `struct swap_info_struct` 与全部模块 KMI CRC 不变。[来源与实现](docs/PROVENANCE.zh-CN.md#defaults)
 

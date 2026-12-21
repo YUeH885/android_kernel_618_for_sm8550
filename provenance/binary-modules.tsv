@@ -53,3 +53,5 @@ mi_wq_dynamic_priority	madrid-OS4.0.24.0.XEOCNXM/vendor_boot/ramdisk0/lib/module
 binder_gki	madrid-OS4.0.24.0.XEOCNXM/vendor_boot/ramdisk0/lib/modules/binder_gki.ko	146c5b786abbb16d2a57b03b256e2cd8383f8fc760aef602866e3daf676dd2f1
 hardwareinfo	madrid-OS4.0.24.0.XEOCNXM/vendor_dlkm/lib/modules/hardwareinfo.ko	b5164a82a18a6f1999f43d6d4374d5a8bcb980f854b2be49d0291e89565f1ab8
 cameramsger	madrid-OS4.0.24.0.XEOCNXM/vendor_dlkm/lib/modules/cameramsger.ko	177952fba8539ccdb3e9f0812298518100f195f2e78ee1d3fa5afdc8703fa29a
+rtg	madrid-OS4.0.24.0.XEOCNXM/vendor_boot/ramdisk0/lib/modules/rtg.ko	df2f8e0691802cf1395da3c738e078506cfa5db8dc488481ed286077fad30915
+sched-walt	madrid-OS4.0.24.0.XEOCNXM/vendor_boot/ramdisk0/lib/modules/sched-walt.ko	8816449d3b2eb066b5860fa266ccd87067653887453884e678fc915a99ab26ec

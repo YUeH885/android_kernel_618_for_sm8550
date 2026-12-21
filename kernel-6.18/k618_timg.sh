@@ -25,7 +25,11 @@ PO="$PO deny_panic_ms=0 deny_wait_ms=0"
 [ -n "${SUSPEND_VETO:-}" ] && PO="$PO suspend_veto=1"
 
 
-[ "${WALT_COMPAT:-1}" = 1 ] && PO="$PO walt_compat=1"
+case " ${MADRID:-} " in
+	*" sched-walt "*) DEFAULT_WALT_COMPAT=0 ;;
+	*) DEFAULT_WALT_COMPAT=1 ;;
+esac
+[ "${WALT_COMPAT:-$DEFAULT_WALT_COMPAT}" = 1 ] && PO="$PO walt_compat=1"
 # NV_VOLS=modemst1,modemst2,fsc,fsg: the modem's own file system, writable by rmt_storage only
 # (NV_COMM to name another program). Off by default; set it only after those partitions are backed up.
 [ -n "${NV_VOLS:-}" ] && PO="$PO nv_vols=$NV_VOLS${NV_COMM:+ nv_comm=$NV_COMM}"

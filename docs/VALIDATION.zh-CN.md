@@ -39,10 +39,10 @@ bash scripts/run-limited.sh verify
 
 | 检查 | 结果 |
 |:--|:--|
-| 独立上游输入重建 | **通过**：13 个仓库、2 个 vendor 引用、6 个分区、54 个模块哈希（[记录](../provenance/input-validation.json)） |
+| 独立上游输入重建 | **通过**：13 个仓库、2 个 vendor 引用、6 个分区、56 个模块哈希（[记录](../provenance/input-validation.json)） |
 | 源码编译 | **通过**：GKI、249 / 249 SoC 模块、30 / 30 Techpack 组，以及 RPC / EVA、触摸 / THP、CS35L41、ToF 模块 |
-| 最终模块与 ABI | **403 个模块、20,897 项内核版本化导入；全部 22,961 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误（`zsmalloc` 内建、`zram` 关闭） |
-| 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致（含 `memcomp`）；内置层与 boot ramdisk 相同（415 项，只有模块层），INITRAMFS_FORCE 关闭 |
+| 最终模块与 ABI | **406 个模块、21,246 项内核版本化导入；全部 23,353 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误（`zsmalloc` 内建、`zram` 关闭；纳入 `rtg`、`k618_mi_shim`、`sched-walt`） |
+| 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致（含 `memcomp` 与 `walt_epss_dt`）；内置层与 boot ramdisk 相同（418 项，只有模块层），INITRAMFS_FORCE 关闭 |
 | boot / AnyKernel3 一致性 | 内核、压缩 ramdisk、13 项启动参数及顺序一致；ZIP 和必需清单检查通过 |
 | 安装器模拟 † | 上一版源码：Horizon / A 槽、recovery / B 槽均通过，另一槽不变。本次未重跑（见上）；安装脚本除启动参数列表外没有改动，打包时会逐项核对该列表与镜像一致 |
 | QEMU 内核运行 | 脚本已更新为 `memcomp` 冒烟测试（BBR / CUBIC 默认值、无 `zram`、`cgroup2 memory.reclaim` 压缩与 refault SHA-256 校验）；当前宿主机未安装 `qemu-system-aarch64` 未执行，已在 `fuxi` 真机完成验证 |
@@ -71,8 +71,8 @@ adb shell cat /sys/hwconf/hw_mon_info_no_clear
 adb shell su -c 'dmesg | grep -E "fingerprint rules|ufscld"'
 ```
 
-默认预期为 **6.18.32**，`in_recovery` 为 `N`（进入 TWRP 等 recovery 时为 `Y` 且 recovery 界面正常启动）；开机完成后各策略经 `walt` 兼容映射运行 `schedutil`，`sched_energy_aware` 为 `1`，`temp_aware` 为 `10`；内核日志写明触摸规则（13 上为 `m3`，其他机型为 `m2`），KIOXIA UFS 上还有 ufscld 的记录。还需检查触摸 / 手势、显示、指纹退出 AOD、通话 / 移动数据、Wi-Fi、音频、各摄像头、指纹 / 人脸，以及拔线熄屏后的系统挂起。42 02 0b 面板还需检查低亮度和息屏时的指纹解锁。每台手机都要检查熄屏指纹解锁第一次就能识别，13 还要检查亮屏和熄屏的指纹解锁；手边有无线充电座时，检查无线充电和反向充电。
+默认预期为 **6.18.32**，`in_recovery` 为 `N`（进入 TWRP 等 recovery 时为 `Y` 且 recovery 界面正常启动）；开机完成后各策略运行 `walt` 且 `/proc/sys/walt` 节点就绪（未加载 `sched-walt` 时经兼容映射回退 `schedutil`），`sched_energy_aware` 为 `1`，`temp_aware` 为 `10`；内核日志写明触摸规则（13 上为 `m3`，其他机型为 `m2`），KIOXIA UFS 上还有 ufscld 的记录。还需检查触摸 / 手势、显示、指纹退出 AOD、通话 / 移动数据、Wi-Fi、音频、各摄像头、指纹 / 人脸，以及拔线熄屏后的系统挂起。42 02 0b 面板还需检查低亮度和息屏时的指纹解锁。每台手机都要检查熄屏指纹解锁第一次就能识别，13 还要检查亮屏和熄屏的指纹解锁；手边有无线充电座时，检查无线充电和反向充电。
 
 <a id="scope"></a>
 
-源码编译、静态检查与 ABI 验证均已通过。在 **小米 13 / fuxi**（HyperOS 4 `OS4.0.2.0.XMCCNXM`）真机上已完成开机（`msm_kgsl`、`kiwi_v2`、`bcl_pmic5` 及 `memcomp` 无警告，`/sys/class/qcom-battery` 159 个节点就绪）、显示、触摸、Wi-Fi、四摄及双 ROHM BU24721 OIS、1080p60 / 4K60 录像与 HEVC 播放（0 次 SMMU 缺页）、`s2idle` 深度睡眠以及 `memcomp` 实测（`zstd`，`memcomp_selftest` 3/3 通过，`shmem` 512/512 页 0 字节不匹配）。**小米 13 Ultra / ishtar** 与 **42 02 0b** 面板尚未在对应真机上运行。模拟使用的 128 MiB 测试镜像不代表手机实际分区容量。
+源码编译、静态检查与 ABI 验证均已通过。在 **小米 13 / fuxi**（HyperOS 4 `OS4.0.2.0.XMCCNXM`）真机上已完成开机（`msm_kgsl`、`kiwi_v2`、`bcl_pmic5`、`memcomp` 及 `sched_walt` 无警告，`/sys/class/qcom-battery` 159 个节点就绪）、三簇 WALT 调度（`17d91000.qcom,walt-epss` 硬件周期计数器经 `sched_get_task_cpu_cycles` 验证精准，`vip_sched`/`os_cpu_qi`/`rtg`/`MiuiBpfTimeInState` 活跃，`input_boost` 转发与 `sched_roottg_control` 生效且 Perf HAL WALT 报错为 0）、显示、触摸、Wi-Fi、四摄及双 ROHM BU24721 OIS、1080p60 / 4K60 录像与 HEVC 播放（0 次 SMMU 缺页）、`s2idle` 深度睡眠以及 `memcomp` 实测（`zstd`，`memcomp_selftest` 3/3 通过，`shmem` 512/512 页 0 字节不匹配）。**小米 13 Ultra / ishtar** 与 **42 02 0b** 面板尚未在对应真机上运行。模拟使用的 128 MiB 测试镜像不代表手机实际分区容量。

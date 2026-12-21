@@ -172,7 +172,7 @@ def main():
         check(option in config_lines, f'Missing kernel option {option}')
     check('CONFIG_KSU_SUSFS=y' not in config_lines, 'Unexpected CONFIG_KSU_SUSFS=y in official KernelSU build')
     cmdline_items = cmdline.split()
-    for argument in ('msm_drm.k618_cont_splash=0',
+    for argument in ('msm_drm.k618_cont_splash=1',
                      'sysctl.kernel.sched_util_clamp_min_rt_default=0'):
         check(argument in cmdline_items, f'Missing boot argument {argument}')
     check('kernelsu.allow_shell=1' not in cmdline_items,

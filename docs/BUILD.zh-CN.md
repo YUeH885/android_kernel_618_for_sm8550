@@ -72,7 +72,7 @@ fastboot boot dist/release/boot.img
 | 项目 | 说明 |
 |:--|:--|
 | root 管理器 | 内核内置官方 KernelSU v3.3.2（不含 SUSFS）。内置的 KernelSU 只认官方 KernelSU 管理器的签名：KernelSU 分支版本的管理器会显示“未安装”，并提示用 LKM 方式安装。LKM 方式不适用于本内核：KernelSU 已编进内核，LKM 模块是给不带 KernelSU 的内核用的。请使用官方管理器；以前用 LKM 修补过 init_boot 的，最好刷回原厂 init_boot（不刷也能开机，只是每次开机加载旧模块都会失败）。 |
-| bootloader 徽标后黑屏 | 正常现象：从 bootloader 徽标到开机动画之间屏幕是黑的。启动参数带 `msm_drm.k618_cont_splash=0`，内核不接管 bootloader 点亮的屏幕，而是重新给面板上电、画出自己的第一帧。这样 `fastboot boot` 也能正常显示：那种启动方式下 bootloader 不留下亮着的屏幕可供接管。 |
+| 开机徽标衔接 | 默认启动参数携带 `msm_drm.k618_cont_splash=1`，内核直接接管 bootloader 点亮的 MI 徽标并平滑过渡到 HyperOS 开机动画，无中间黑屏。若需 `fastboot boot` 临时引导（该路径下 bootloader 不保留连续显示状态），构建时可设置 `CONT_SPLASH=0`。 |
 | 小米 13 的触摸 | 按触摸固件名（`st_fts_m3`）自动采用 13 原厂在指纹路径上的规则；`dmesg \| grep "fingerprint rules"` 可看到当前手机用的规则。 |
 
 ## 4 · 回退与排错

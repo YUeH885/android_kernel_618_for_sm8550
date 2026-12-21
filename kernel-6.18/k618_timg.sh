@@ -69,7 +69,7 @@ CL="${CMDLINE:-log_buf_len=$DEFAULT_LOG_BUF sysctl.kernel.panic_on_oops=0 printk
 [ "${SERIAL_CONSOLE:-0}" = 1 ] && CL="$CL qcom_geni_serial.con_enabled=1"
 
 
-CL="$CL msm_drm.k618_cont_splash=${CONT_SPLASH:-0}"
+CL="$CL msm_drm.k618_cont_splash=${CONT_SPLASH:-1}"
 # ...and nothing sets this OLED panel's brightness without Xiaomi's own display extension, so the
 # driver sets a fixed level itself when the panel comes up (0 = leave it alone)
 CL="$CL msm_drm.k618_bl_level=${BL_LEVEL:-1200}"

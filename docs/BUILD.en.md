@@ -72,7 +72,7 @@ Keep the kernel and its embedded module layer matched; the AnyKernel3 ZIP replac
 | Topic | What to know |
 |:--|:--|
 | Root manager | Official KernelSU v3.3.2 is built into the kernel (without SUSFS). The built-in KernelSU accepts only the official KernelSU manager's signature: managers of KernelSU forks report it as not installed and offer an LKM installation. LKM mode does not apply to this kernel: KernelSU is already built in, and LKM modules are for kernels without it. Use the official manager; if init_boot was patched for LKM before, flash the stock init_boot back (the phone still boots without that, but the old module fails to load at every boot). |
-| Black screen after the bootloader logo | Expected: the screen stays dark from the bootloader logo until the boot animation. The command line carries `msm_drm.k618_cont_splash=0`, so the kernel does not take over the display the bootloader lit; it powers the panel up again and draws its own first frame. This also keeps `fastboot boot` working, where the bootloader leaves no lit display to take over. |
+| Boot logo handoff | The default command line sets `msm_drm.k618_cont_splash=1`, handing off the bootloader's lit MI logo directly into the HyperOS boot animation without a black screen gap. For `fastboot boot` (where the bootloader leaves no active splash display), build with `CONT_SPLASH=0`. |
 | Xiaomi 13 touch | The 13's stock rules on the fingerprint path are chosen from the touch firmware name (`st_fts_m3`); `dmesg \| grep "fingerprint rules"` shows which rules a phone got. |
 
 ## 4 · Rollback and troubleshooting

@@ -39,17 +39,17 @@ The table records the last complete run (bootstrap, build, `verify` and the QEMU
 
 | Check | Result |
 |:--|:--|
-| Independent upstream reconstruction | **Passed**: 13 repositories, two vendor refs, six partitions and 56 module hashes ([record](../provenance/input-validation.json)) |
+| Independent upstream reconstruction | **Passed**: 13 repositories, two vendor refs, six partitions and 57 module hashes ([record](../provenance/input-validation.json)) |
 | Source compilation | **Passed**: GKI, 249/249 SoC modules, 30/30 Techpack groups, RPC/EVA, touch/THP, CS35L41 and the ToF module |
-| Final modules and ABI | **406 modules (`.BTF` stripped), 21,264 versioned kernel imports; all 23,371 versioned imports checked against the module or kernel that provides each symbol**; no CRC mismatches or unresolved depmod errors (`zsmalloc` built in, `zram` disabled; `rtg`, `k618_mi_shim`, `sched-walt` staged) |
-| Embedded-initramfs kernel | vmlinux export CRCs match the base GKI (with `memcomp`, `zstd_page_fast`, `walt_epss_dt`, `qcom_geni_con_enabled`, `parallel_dag_loader`, and SoC `gdsc_hw_ctrl_disable` enabled); the built-in layer matches `overlay.cpio` (418 entries, module layer only), `boot.img` has `ramdisk_size=0`, and `INITRAMFS_FORCE` is off |
+| Final modules and ABI | **407 modules (`.BTF` stripped), 21,334 versioned kernel imports; all 23,472 versioned imports checked against the module or kernel that provides each symbol**; no CRC mismatches or unresolved depmod errors (`zsmalloc` built in, `zram` disabled; `rtg`, `k618_mi_shim`, `sched-walt`, `mi_game`, `perfmgr` staged) |
+| Embedded-initramfs kernel | vmlinux export CRCs match the base GKI (with `memcomp`, `zstd_page_fast`, `walt_epss_dt`, `qcom_geni_con_enabled`, `parallel_dag_loader`, and SoC `gdsc_hw_ctrl_disable` enabled); the built-in layer matches `overlay.cpio` (419 entries, module layer only), `boot.img` has `ramdisk_size=0`, and `INITRAMFS_FORCE` is off |
 | boot/AnyKernel3 consistency | Kernel (`Image`, `ramdisk_size=0`) and all 12 command-line entries/order match; no redundant `ramdisk-new.cpio.lz4` in ZIP; required-list checks pass |
 | Installer emulation † | Previous tree: Horizon/slot A and recovery/slot B pass; inactive slot unchanged. Not re-run (see above); the installer script itself is unchanged apart from its command-line list, which the packer checks against the image |
 | Kernel runtime in QEMU | Script updated for `memcomp` (BBR/CUBIC defaults, `zram` absent, `cgroup2 memory.reclaim` compression and refault SHA-256 check); not run on this host (`qemu-system-aarch64` not installed), covered on live `fuxi` below |
 | TCP configuration | BBR/CUBIC and fq/fq_codel built in; CUBIC default; official mibbr in module load list |
 | Resource limits | Optional via `MEM_MAX`/`MEM_HIGH`/`MEM_SWAP_MAX`/`CPU_QUOTA`; all logical CPU cores (`JOBS=$(nproc)`) used by default |
 
-`verify` checks every staged module's versioned imports against the module or the kernel that provides each symbol ([k618_stage_crc.py](../kernel-6.18/k618_stage_crc.py), which the image build runs as well and which refuses an image on any mismatch), and that `mi_power` is in the batch.
+`verify` checks every staged module's versioned imports against the module or the kernel that provides each symbol ([k618_stage_crc.py](../kernel-6.18/k618_stage_crc.py), which the image build runs as well and which refuses an image on any mismatch), and confirms `mi_power`, `k618_mi_shim`, `perfmgr`, `rtg`, `sched-walt`, and `mi_game` are in the batch.
 
 Environment: Ubuntu 26.04.1 x86_64/WSL2 with pinned Clang r584948c and Rust 1.91.1.p3. Kernel: `6.18.32-4k-gff4a6c3bb0f4-dirty`; `-dirty` identifies applied port changes. Vendor sources still emit compatibility warnings. Unmatched first-stage entries are listed in `dist/<tag>/first-stage-missing.txt`.
 

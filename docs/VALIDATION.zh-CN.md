@@ -39,17 +39,17 @@ bash scripts/run-limited.sh verify
 
 | 检查 | 结果 |
 |:--|:--|
-| 独立上游输入重建 | **通过**：13 个仓库、2 个 vendor 引用、6 个分区、56 个模块哈希（[记录](../provenance/input-validation.json)） |
+| 独立上游输入重建 | **通过**：13 个仓库、2 个 vendor 引用、6 个分区、57 个模块哈希（[记录](../provenance/input-validation.json)） |
 | 源码编译 | **通过**：GKI、249 / 249 SoC 模块、30 / 30 Techpack 组，以及 RPC / EVA、触摸 / THP、CS35L41、ToF 模块 |
-| 最终模块与 ABI | **406 个模块（已剥离失效 `.BTF`）、21,264 项内核版本化导入；全部 23,371 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误（`zsmalloc` 内建、`zram` 关闭；纳入 `rtg`、`k618_mi_shim`、`sched-walt`） |
-| 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致（含 `memcomp`、`zstd_page_fast`、`walt_epss_dt`、`qcom_geni_con_enabled`、`parallel_dag_loader` 及 SoC `gdsc_hw_ctrl_disable`）；内置层与 `overlay.cpio` 一致（418 项，只有模块层），`boot.img` `ramdisk_size=0`，`INITRAMFS_FORCE` 关闭 |
+| 最终模块与 ABI | **407 个模块（已剥离失效 `.BTF`）、21,334 项内核版本化导入；全部 23,472 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误（`zsmalloc` 内建、`zram` 关闭；纳入 `rtg`、`k618_mi_shim`、`sched-walt`、`mi_game`、`perfmgr`） |
+| 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致（含 `memcomp`、`zstd_page_fast`、`walt_epss_dt`、`qcom_geni_con_enabled`、`parallel_dag_loader` 及 SoC `gdsc_hw_ctrl_disable`）；内置层与 `overlay.cpio` 一致（419 项，只有模块层），`boot.img` `ramdisk_size=0`，`INITRAMFS_FORCE` 关闭 |
 | boot / AnyKernel3 一致性 | 内核（`Image`，`ramdisk_size=0`）、12 项启动参数及顺序一致；ZIP 不含冗余 `ramdisk-new.cpio.lz4`，必需清单检查通过 |
 | 安装器模拟 † | 上一版源码：Horizon / A 槽、recovery / B 槽均通过，另一槽不变。本次未重跑（见上）；安装脚本除启动参数列表外没有改动，打包时会逐项核对该列表与镜像一致 |
 | QEMU 内核运行 | 脚本已更新为 `memcomp` 冒烟测试（BBR / CUBIC 默认值、无 `zram`、`cgroup2 memory.reclaim` 压缩与 refault SHA-256 校验）；当前宿主机未安装 `qemu-system-aarch64` 未执行，已在 `fuxi` 真机完成验证 |
 | TCP 配置 | BBR / CUBIC、fq / fq_codel 内建；默认 CUBIC；官方 mibbr 已在模块加载清单 |
 | 资源限制 | 默认使用全部逻辑核（`JOBS=$(nproc)`）；可按需通过 `MEM_MAX` / `MEM_HIGH` / `MEM_SWAP_MAX` / `CPU_QUOTA` 启用 cgroup 限制 |
 
-`verify` 会把启动盘里每个模块的每项版本化导入，与提供该符号的模块或内核逐项核对（[k618_stage_crc.py](../kernel-6.18/k618_stage_crc.py)；生成镜像时也会运行，有一项不匹配就不出镜像），并检查 `mi_power` 在批量加载清单中。
+`verify` 会把启动盘里每个模块的每项版本化导入，与提供该符号的模块或内核逐项核对（[k618_stage_crc.py](../kernel-6.18/k618_stage_crc.py)；生成镜像时也会运行，有一项不匹配就不出镜像），并确认 `mi_power`、`k618_mi_shim`、`perfmgr`、`rtg`、`sched-walt` 与 `mi_game` 均在批量加载清单中。
 
 验证环境：Ubuntu 26.04.1 x86_64 / WSL2，固定 Clang r584948c 与 Rust 1.91.1.p3。内核为 `6.18.32-4k-gff4a6c3bb0f4-dirty`；`-dirty` 表示已应用移植改动。vendor 源码仍有兼容性警告；第一阶段未匹配条目见 `dist/<tag>/first-stage-missing.txt`。
 

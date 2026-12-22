@@ -65,16 +65,13 @@ void panel_event_notifier_unregister(void *cookie);
 
 /*
  * Stock mi_thermal_interface.ko calls this from thermal_board_sensor_temp_store (0xbb4) as
- *   charger_notifier_call_chain(0, board_temp_millicelsius / 1000)
- * -- x0 = 0 (the event id) and w1 = the temperature in whole degrees C (the 0x51eb851f / asr 37
- * divide-by-1000 at 0xb98..0xbb0). The second argument being a 32-bit value in w1, not a pointer, is
- * why it is declared int here; the event id 0 is named below. Both are taken from the call site
- * only -- the real prototype lives in Xiaomi's qti_battery_charger, which we do not have yet, so
- * the charging-driver port must match this or change it here. See k618_mi_thermal_notes.md.
+ *   charger_notifier_call_chain(0, board_temp_millicelsius / 100)
+ * -- x0 = 0 (the event id) and w1 = the temperature in tenths of a degree C (the 0x51eb851f /
+ * asr 37 divide-by-100 at 0xb98..0xbb0), matching qti_battery_charger's board_temp handler.
  */
 #define MI_CHARGER_EVENT_BOARD_TEMP	0
 
-/* reached only through symbol_get() (see (B) above): never referenced directly */
+/* Exported by qti_battery_charger (non-GPL EXPORT_SYMBOL; linked directly rather than symbol_get). */
 extern int charger_notifier_call_chain(unsigned long val, int v);
 
 #endif /* _K618_MI_THERMAL_H */

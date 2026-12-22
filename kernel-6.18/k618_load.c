@@ -124,7 +124,7 @@ static char *params_for(const char *name)
 			char line[256];
 			size_t l = strcspn(p, "\n");
 
-			if (l >= sizeof(line))
+			if (l < 8 || l >= sizeof(line) || strncmp(p, "options ", 8))
 				continue;
 			memcpy(line, p, l);
 			line[l] = '\0';
@@ -198,6 +198,12 @@ static void load_one(const char *name, unsigned int n, unsigned int total, bool 
 		atomic_inc(&n_died);
 		pr_emerg("k618_load: %u/%u %s: FAULTED in its init() (signal %d, %llu ms)%s%s\n",
 			 n, total, name, ret & 0x7f, dt, args ? " with " : "", args ?: "");
+	} else if (ret > 0 && ((ret >> 8) & 0xff) >= 128) {
+		int err = ((ret >> 8) & 0xff) - 128;
+
+		atomic_inc(&n_refused);
+		pr_emerg("k618_load: %u/%u %s: refused (errno %d, %llu ms)%s%s\n", n, total, name,
+			 err, dt, args ? " with " : "", args ?: "");
 	} else if (ret == (1 << 8)) {
 		atomic_inc(&n_refused);
 		pr_emerg("k618_load: %u/%u %s: refused (%llu ms)%s%s\n", n, total, name,

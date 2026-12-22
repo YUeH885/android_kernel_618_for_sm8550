@@ -430,7 +430,7 @@ static const struct thermal_cooling_device_ops battery_tcd_ops = {
 /*
  * B7: Xiaomi's charger notifier chain: the three calls the stock module exports (stock exports
  * the chain head as well; nothing on 6.18 uses it, so it stays static). k618_mi_thermal
- * symbol_get()s charger_notifier_call_chain and calls it from board_sensor_temp_store with event 0
+ * calls charger_notifier_call_chain directly from board_sensor_temp_store with event 0
  * and the board temperature in tenths of a degree (stock mi_thermal_interface divides mi_thermald's
  * milli-degrees by 100); the firmware gets it as XM_PROP_THERMAL_BOARD_TEMP.
  */

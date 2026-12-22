@@ -39,11 +39,9 @@ module_param(cooling, bool, 0444);
 /* brightness0-clone's max_state. Stock: 200 (and thermald-devices.conf's def_target:200). */
 static unsigned int clone_levels = 200;
 module_param(clone_levels, uint, 0444);
-/* 0: never call the charging driver from board_sensor_temp, even when the symbol is there */
+/* 0: never call the charging driver from board_sensor_temp */
 static bool charger_notify = true;
 module_param(charger_notify, bool, 0644);
-/* charger_notifier_call_chain() of whichever module exports it, if one does (symbol_get at load) */
-static int (*k618_charger_notify_fn)(unsigned long val, int v);
 /* how many times screen_state_check retries 5 s apart before giving up. Stock: 10 (.data+0x10). */
 static int panel_retries = 10;
 module_param(panel_retries, int, 0444);
@@ -334,7 +332,7 @@ K618_STR_ATTR(board_sensor_second_temp, board_sensor_second_temp, 0664);
 K618_STR_ATTR(board_sensor_other_temp, board_sensor_other_temp, 0664);
 K618_STR_ATTR(ambient_sensor_temp, ambient_sensor_temp, 0664);
 
-/* (6) board_sensor_temp: store the string, and hand whole degrees to the charging driver */
+/* (6) board_sensor_temp: store the string, and hand tenths of a degree to the charging driver */
 static ssize_t board_sensor_temp_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	return sysfs_emit(buf, "%s", board_sensor_temp);
@@ -347,10 +345,9 @@ static ssize_t board_sensor_temp_store(struct device *dev, struct device_attribu
 
 	strscpy(board_sensor_temp, buf, sizeof(board_sensor_temp));
 
-	if (charger_notify && k618_charger_notify_fn &&
-	    !kstrtoint(buf, 10, &millicelsius)) {
+	if (charger_notify && !kstrtoint(buf, 10, &millicelsius)) {
 		/* tenths of a degree, as stock (0x51eb851f, asr #37 at 0xb98..0xbb0: / 100) */
-		ret = k618_charger_notify_fn(MI_CHARGER_EVENT_BOARD_TEMP, millicelsius / 100);
+		ret = charger_notifier_call_chain(MI_CHARGER_EVENT_BOARD_TEMP, millicelsius / 100);
 		if (ret)
 			pr_err("board_sensor_temp: charger_notifier_call_chain: %d\n", ret);
 	}
@@ -562,6 +559,17 @@ found:
 								  client, k618_prim_panel,
 								  k618_panel_event, NULL);
 		if (!IS_ERR(k618_panel_cookie)) {
+			/*
+			 * The panel is already lit on continuous-splash boot before this delayed
+			 * registration runs, so no initial UNBLANK arrives until a full blank cycle.
+			 */
+			if (!screen_light) {
+				screen_light = 1;
+				screen_state = 1;
+				screen_last_status = 1;
+				if (k618_thermal_dev)
+					sysfs_notify(&k618_thermal_dev->kobj, NULL, "screen_state");
+			}
 			pr_info("screen_state: panel events on client slot %d\n", client);
 			return;
 		}
@@ -759,12 +767,12 @@ static int __init k618_mi_thermal_init(void)
 	ret = power_supply_reg_notifier(&k618_usb_nb);
 	if (ret)
 		pr_err("usb online notifier registration error: %d\n", ret);
+	else
+		queue_work(system_wq, &k618_usb_work);
 
-	k618_charger_notify_fn = symbol_get(charger_notifier_call_chain);
-	pr_info("thermal_message (%zu files) and power_save (%zu files) are up%s\n",
+	pr_info("thermal_message (%zu files) and power_save (%zu files) are up\n",
 		ARRAY_SIZE(k618_thermal_message_attrs) - 1,
-		ARRAY_SIZE(k618_power_save_attrs) - 1,
-		k618_charger_notify_fn ? "" : ", without a charging driver to notify");
+		ARRAY_SIZE(k618_power_save_attrs) - 1);
 	return 0;
 
 err_dev:
@@ -780,14 +788,13 @@ err_cdev:
 
 static void __exit k618_mi_thermal_exit(void)
 {
-	if (k618_charger_notify_fn)
-		symbol_put(charger_notifier_call_chain);
-	if (k618_panel_cookie)
-		panel_event_notifier_unregister(k618_panel_cookie);
+	/* Stop panel registration work before unregistering the cookie to avoid a dangling handler. */
 	if (k618_panel_wq) {
 		cancel_delayed_work_sync(&k618_panel_dw);
 		destroy_workqueue(k618_panel_wq);
 	}
+	if (k618_panel_cookie)
+		panel_event_notifier_unregister(k618_panel_cookie);
 
 	power_supply_unreg_notifier(&k618_usb_nb);
 	cancel_work_sync(&k618_usb_work);

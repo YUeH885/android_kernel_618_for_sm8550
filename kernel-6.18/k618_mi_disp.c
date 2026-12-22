@@ -306,6 +306,7 @@ struct disp_dsi_cmd_req {
 #define MI_DISP_IOCTL_READ_DSI_CMD       _IOWR('D', 0x0A, struct disp_dsi_cmd_req)
 #define MI_DISP_IOCTL_GET_BRIGHTNESS      _IOR('D', 0x0B, struct disp_brightness_req)
 #define MI_DISP_IOCTL_SET_LOCAL_HBM       _IOW('D', 0x0E, struct disp_local_hbm_req)
+#define MI_DISP_IOCTL_GET_FEATURE        _IOWR('D', 0x0F, struct disp_feature_req)
 
 #define MI_DISP_IOCTL_NR_MAX 0x13          /* covers the 13 Pro extras up to setDpInRequest (0x12) */
 
@@ -3189,6 +3190,8 @@ static int k618_set_feature(int disp_id, u32 feature_id, int val)
 		break;
 	case DISP_FEATURE_DOZE_BRIGHTNESS:
 		rc = k618_doze(d, val);
+		mi->doze_brightness[disp_id] = val;
+		k618_notify_u32(disp_id, MI_DISP_EVENT_DOZE, val);
 		break;
 	case DISP_FEATURE_AOD_TO_NORMAL:
 		rc = k618_aod_to_normal(d, val == 1);
@@ -3699,6 +3702,16 @@ static long k618_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		struct disp_local_hbm_req *r = (void *)kdata;
 
 		rc = k618_set_local_hbm(r->base.disp_id, r->local_hbm_value);
+		break;
+	}
+	case _IOC_NR(MI_DISP_IOCTL_GET_FEATURE): {
+		struct disp_feature_req *r = (void *)kdata;
+
+		if (!disp_ok(r->base.disp_id) || r->feature_id >= DISP_FEATURE_MAX) {
+			rc = -EINVAL;
+			break;
+		}
+		r->feature_val = g_mi->feature_val[r->base.disp_id][r->feature_id];
 		break;
 	}
 	case _IOC_NR(MI_DISP_IOCTL_GET_DOZE_BRIGHTNESS): {

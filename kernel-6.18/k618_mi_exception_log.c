@@ -83,10 +83,12 @@ static ssize_t exception_log_write_iter(struct kiocb *iocb, struct iov_iter *fro
 {
 	char msg[MEL_SLOT_SIZE] = {};
 	size_t len = min(iov_iter_count(from), (size_t)MEL_MSG_MAX);
+	size_t copied;
 	unsigned long flags;
 
-	if (copy_from_iter(msg, len, from) != len) {
-		iov_iter_revert(from, len);
+	copied = copy_from_iter(msg, len, from);
+	if (copied != len) {
+		iov_iter_revert(from, copied);
 		return -EFAULT;
 	}
 	msg[len] = '\0';

@@ -228,18 +228,22 @@ EDITS = [
     # the legacy GPIO wrappers are gone; gpio_set_value / gpio_get_value are what stayed
     ("drivers/soc/qcom/qbt_handler.c", "__gpio_set_value(", "gpio_set_value("),
     ("drivers/soc/qcom/qbt_handler.c", "__gpio_get_value(", "gpio_get_value("),
-    # of_get_named_gpio_flags() and enum of_gpio_flags went away with the legacy OF GPIO API; the
-    # descriptor interface gives the same "active low" answer
+    # of_get_named_gpio_flags() and enum of_gpio_flags went away with the legacy OF GPIO API;
+    # of_get_named_gpio() drops DT flags, so parse the GPIO specifier cell directly for ACTIVE_LOW.
     ("drivers/soc/qcom/qbt_handler.c",
-     "\tenum of_gpio_flags flags;\n", "\tstruct gpio_desc *fd_desc;\n"),
+     "\tenum of_gpio_flags flags;\n", "\tstruct of_phandle_args fd_args;\n\tbool fd_active_low = false;\n"),
     ("drivers/soc/qcom/qbt_handler.c",
      "\tgpio = of_get_named_gpio_flags(pdev->dev.of_node,\n"
      "\t\t\t\t\"qcom,finger-detect-gpio\", 0, &flags);\n",
      "\tgpio = of_get_named_gpio(pdev->dev.of_node, \"qcom,finger-detect-gpio\", 0);\n"
-     "\tfd_desc = gpio_is_valid(gpio) ? gpio_to_desc(gpio) : NULL;\n"),
+     "\tif (!of_parse_phandle_with_args(pdev->dev.of_node, \"qcom,finger-detect-gpio\",\n"
+     "\t\t\t\t\"#gpio-cells\", 0, &fd_args)) {\n"
+     "\t\tfd_active_low = fd_args.args_count >= 2 && (fd_args.args[1] & 1);\n"
+     "\t\tof_node_put(fd_args.np);\n"
+     "\t}\n"),
     ("drivers/soc/qcom/qbt_handler.c",
      "\tdrvdata->fd_gpio.active_low = flags & OF_GPIO_ACTIVE_LOW;\n",
-     "\tdrvdata->fd_gpio.active_low = fd_desc && gpiod_is_active_low(fd_desc);\n"),
+     "\tdrvdata->fd_gpio.active_low = fd_active_low;\n"),
     # struct bus_type lost dev_root in 6.4: bus_get_dev_root() gives the same device
     ("drivers/soc/qcom/core_hang_detect.c",
      "\t\t\t&cpu_subsys.dev_root->kobj, \"%s_%s\",",

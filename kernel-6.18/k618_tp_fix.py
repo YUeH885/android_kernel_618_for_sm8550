@@ -433,19 +433,18 @@ EDITS = [
     ("display-drivers/msm/msm_atomic.c",
      "void msm_atomic_commit_tail(struct drm_atomic_state *state)\n{\n",
      "void msm_atomic_commit_tail(struct drm_atomic_state *state)\n{\n"
-     "\tpr_err_once(\"k618_disp: first atomic commit\\n\");\n"),
-    ("display-drivers/msm/dsi/dsi_display.c",
-     "int dsi_display_prepare(struct dsi_display *display)\n{\n",
-     "int dsi_display_prepare(struct dsi_display *display)\n{\n"
-     "\tpr_err(\"k618_disp: prepare\\n\");\n"),
-    ("display-drivers/msm/dsi/dsi_display.c",
-     "int dsi_display_enable(struct dsi_display *display)\n{\n",
-     "int dsi_display_enable(struct dsi_display *display)\n{\n"
-     "\tpr_err(\"k618_disp: display enable\\n\");\n"),
-    ("display-drivers/msm/dsi/dsi_panel.c",
-     "int dsi_panel_enable(struct dsi_panel *panel)\n{\n",
-     "int dsi_panel_enable(struct dsi_panel *panel)\n{\n"
-     "\tpr_err(\"k618_disp: panel enable\\n\");\n"),
+     "\tpr_info_once(\"k618_disp: first atomic commit\\n\");\n"),
+    # Stock 5.15 msm_drm does not register a wakeup source on ae00000.qcom,mdss_mdp; the ROM's
+    # sepolicy lacks sysfs_wakeup genfscon for it, causing repeated system_suspend AVC denials.
+    ("display-drivers/msm/msm_drv.c",
+     "\tdevice_set_wakeup_capable(dev, true);\n"
+     "\tret = device_set_wakeup_enable(dev, true);\n"
+     "\tif (ret < 0) {\n"
+     "\t\tDISP_DEV_ERR(dev, \"failed to enable wakeup on device  %d\\n\", ret);\n"
+     "\t\tdevice_set_wakeup_capable(dev, false);\n"
+     "\t\tret = 0;\n"
+     "\t}\n",
+     "\t/* k618: match stock 5.15 msm_drm (no mdss_mdp wakeup source in vendor sepolicy) */\n"),
 
 
     ("display-drivers/msm/dsi/dsi_panel.c",
@@ -6619,20 +6618,10 @@ static const struct snd_soc_ops k618_spk_amp_be_ops = {
 /*
  * Every enabled \"cirrus,cs35l41\" node becomes a codec of the secondary TDM playback link, in
  * devicetree order (B @40, T @42 -- the stock order), DAI \"cs35l41-pcm\" (upstream's name;
- * the stock matched the legacy one, which equals the I2C device name). Like the stock, the
- * card then waits for both amps by deferring its probe until cs35l41_dlkm has bound them.
+ * the stock matched the legacy one, which equals the I2C device name). Registering all enabled
+ * nodes unconditionally lets ASoC return -EPROBE_DEFER until cs35l41_dlkm binds every amp,
+ * avoiding parallel-load races that would otherwise drop one or both speakers.
  */
-/* Device compatibility. */
-static bool k618_amp_ready(struct device_node *np)
-{
-	struct snd_soc_dai_link_component dlc = {
-		.of_node = np,
-		.dai_name = \"cs35l41-pcm\",
-	};
-
-	return of_device_is_available(np) && snd_soc_find_dai_with_mutex(&dlc);
-}
-
 static void k618_link_spk_amps(struct device *dev, struct snd_soc_card *card)
 {
 	struct snd_soc_dai_link *link = NULL;
@@ -6649,18 +6638,16 @@ static void k618_link_spk_amps(struct device *dev, struct snd_soc_card *card)
 	if (!link)
 		return;
 	for_each_compatible_node(np, NULL, \"cirrus,cs35l41\")
-		if (k618_amp_ready(np))
+		if (of_device_is_available(np))
 			n++;
-	if (!n) {
-		dev_warn(dev, \"k618: no CS35L41 bound, %s stays on the stub\\n\", link->name);
+	if (!n)
 		return;
-	}
 	codecs = devm_kcalloc(dev, n, sizeof(*codecs), GFP_KERNEL);
 	if (!codecs)
 		return;
 	i = 0;
 	for_each_compatible_node(np, NULL, \"cirrus,cs35l41\") {
-		if (!k618_amp_ready(np) || i == n)
+		if (!of_device_is_available(np) || i == n)
 			continue;
 		codecs[i].of_node = of_node_get(np);
 		codecs[i].dai_name = \"cs35l41-pcm\";

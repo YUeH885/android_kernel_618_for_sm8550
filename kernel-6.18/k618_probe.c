@@ -446,6 +446,8 @@ static DECLARE_DELAYED_WORK(k618_log_dw, k618_log_work);
 
 static void k618_log_work(struct work_struct *w)
 {
+	if (!*log_part && !*log_path)
+		return;
 	write_log();
 	/* Device compatibility. */
 	if (!log_file)
@@ -459,6 +461,8 @@ static unsigned int log_now(unsigned int spin_ms)
 {
 	unsigned int was = log_writes, ms;
 
+	if (!*log_part && !*log_path)
+		return 0;
 	mod_delayed_work(system_unbound_wq, &k618_log_dw, 0);
 	for (ms = 0; ms < spin_ms && log_writes == was; ms += 10)
 		mdelay(10);
@@ -1892,14 +1896,17 @@ static int k618_pm_event(struct notifier_block *nb, unsigned long event, void *u
 
 	if (event == PM_SUSPEND_PREPARE || event == PM_HIBERNATION_PREPARE ||
 	    event == PM_RESTORE_PREPARE) {
+		bool have_log = *log_part || *log_path;
+
 		suspend_seen++;
 		if (suspend_seen <= suspend_max)
 			pr_emerg("k618_probe: %s %u asked by %s[%d] at %llu ms -- %s\n", what,
 				 suspend_seen, current->comm, task_pid_nr(current),
 				 div_u64(local_clock(), NSEC_PER_MSEC),
-				 suspend_veto ? "refused (suspend_veto)" : "let through, log written first");
+				 suspend_veto ? "refused (suspend_veto)" :
+				 have_log ? "let through, log written first" : "let through");
 		/* the log onto the disk while nothing is frozen yet: a suspended system writes nothing */
-		if (suspend_seen <= suspend_max)
+		if (have_log && suspend_seen <= suspend_max)
 			log_now(300);
 		return suspend_veto ? NOTIFY_BAD : NOTIFY_OK;
 	}

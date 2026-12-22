@@ -45,7 +45,10 @@ void k618_umh_main(long *sp)
 	/* argv[2], when there is one, is this module's parameters -- a user pointer, as the
 	 * syscall wants; otherwise the empty string, which is what init passes for "no parameters" */
 	ret = sys4(SYS_finit_module, fd, (long)(sp[0] > 2 ? argv[2] : ""), 0, 0);
-	die(ret == 0 ? 0 : 1);
+	if (ret == 0)
+		die(0);
+	/* Encode positive errno in 128..255 so k618_load can report the exact finit_module error. */
+	die(ret < 0 && -ret < 128 ? (int)(128 + (-ret)) : 1);
 }
 
 __attribute__((naked, noreturn)) void _start(void)

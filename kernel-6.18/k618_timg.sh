@@ -169,8 +169,8 @@ if [ -n "${MADRID:-}" ]; then
 		[ -n "$f" ] || { echo "MADRID: no $m.ko in $MR"; exit 1; }
 		XM="$XM $f"; BO="$BO $m"
 	done
-	# madrid's WALT calls one function of mist's, which is not loaded (k618_mi_shim.c says why)
-	case " $MADRID " in *" sched-walt "*) EX="$EX $D/k618_mi_shim.c"; BO="$BO k618_mi_shim";; esac
+	# madrid's WALT and mi_game call mist hooks; mist is not loaded (k618_mi_shim.c says why)
+	case " $MADRID " in *" sched-walt "*|*" mi_game "*) EX="$EX $D/k618_mi_shim.c"; BO="$BO k618_mi_shim";; esac
 	echo "madrid: $(echo $MADRID | wc -w) modules into the batch"
 fi
 
@@ -178,6 +178,10 @@ fi
 if [ -n "$BA" ] && [ "${MITHERMAL:-1}" != 0 ]; then
 	EX="$EX $D/k618_mi_thermal.c"; BO="$BO k618_mi_thermal"
 	echo "mithermal: k618_mi_thermal into the batch"
+	if [ "${PERFMGR:-1}" != 0 ]; then
+		EX="$EX $D/k618_perfmgr.c=perfmgr"; BO="$BO perfmgr"
+		echo "perfmgr: perfmgr (in-kernel FEAS) into the batch"
+	fi
 fi
 # MIPOWER=1 (default on with the batch): mi_power, the power_debug class with temp_aware -- the
 # mode PowerKeeper's low-temperature handler writes and mi_thermald, CameraMind and libcameraopt

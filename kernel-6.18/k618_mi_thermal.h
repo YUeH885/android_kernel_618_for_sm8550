@@ -74,4 +74,12 @@ void panel_event_notifier_unregister(void *cookie);
 /* Exported by qti_battery_charger (non-GPL EXPORT_SYMBOL; linked directly rather than symbol_get). */
 extern int charger_notifier_call_chain(unsigned long val, int v);
 
+/* ---- (C) In-kernel sconfig notifications for perfmgr FEAS ---- */
+
+struct notifier_block;
+
+extern int k618_thermal_get_sconfig(void);
+extern int k618_thermal_register_sconfig_notifier(struct notifier_block *nb);
+extern int k618_thermal_unregister_sconfig_notifier(struct notifier_block *nb);
+
 #endif /* _K618_MI_THERMAL_H */

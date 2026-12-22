@@ -55,3 +55,4 @@ hardwareinfo	madrid-OS4.0.24.0.XEOCNXM/vendor_dlkm/lib/modules/hardwareinfo.ko	b
 cameramsger	madrid-OS4.0.24.0.XEOCNXM/vendor_dlkm/lib/modules/cameramsger.ko	177952fba8539ccdb3e9f0812298518100f195f2e78ee1d3fa5afdc8703fa29a
 rtg	madrid-OS4.0.24.0.XEOCNXM/vendor_boot/ramdisk0/lib/modules/rtg.ko	df2f8e0691802cf1395da3c738e078506cfa5db8dc488481ed286077fad30915
 sched-walt	madrid-OS4.0.24.0.XEOCNXM/vendor_boot/ramdisk0/lib/modules/sched-walt.ko	8816449d3b2eb066b5860fa266ccd87067653887453884e678fc915a99ab26ec
+mi_game	madrid-OS4.0.24.0.XEOCNXM/vendor_boot/ramdisk0/lib/modules/mi_game.ko	cbfeddcf6694235ce7738e02e592ab083abb69e3c67e74ae42f4e3757380783a

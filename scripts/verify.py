@@ -95,11 +95,11 @@ def main():
     device_modules = ['qcom-i2c-pmic.ko', 'qcom_pm8008-regulator.ko', 'stmvl53l5.ko']
     missing_devices = [m for m in device_modules if m not in modules or m not in batch_list]
     check(not missing_devices, 'Device driver modules missing from the batch: ' + ', '.join(missing_devices))
-    # Modules built from the project's sources into the batch (k618_timg.sh MIPOWER=1).
-    project_modules = ['mi_power.ko', 'k618_mi_shim.ko']
+    # Modules built from the project's sources into the batch (k618_timg.sh MIPOWER=1, PERFMGR=1).
+    project_modules = ['mi_power.ko', 'k618_mi_shim.ko', 'perfmgr.ko']
     missing_project = [m for m in project_modules if m not in modules or m not in batch_list]
     check(not missing_project, 'Project modules missing from the batch: ' + ', '.join(missing_project))
-    walt_modules = ['rtg.ko', 'sched-walt.ko']
+    walt_modules = ['rtg.ko', 'sched-walt.ko', 'mi_game.ko']
     missing_walt = [m for m in walt_modules if m not in modules or m not in batch_list]
     check(not missing_walt, 'WALT modules missing from the batch: ' + ', '.join(missing_walt))
     check('plat_common.ko' in modules, 'plat_common.ko missing from embedded initramfs')

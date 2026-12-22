@@ -12,6 +12,7 @@
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/pm_qos.h>
 #include <linux/power_supply.h>
@@ -50,6 +51,25 @@ module_param(panel_retries, int, 0444);
 
 static int temp_state;				/* .bss+0x148 */
 static int switch_mode = -1;			/* sconfig,      .data+0x488 = -1 */
+static ATOMIC_NOTIFIER_HEAD(k618_sconfig_chain);
+
+int k618_thermal_get_sconfig(void)
+{
+	return READ_ONCE(switch_mode);
+}
+EXPORT_SYMBOL_GPL(k618_thermal_get_sconfig);
+
+int k618_thermal_register_sconfig_notifier(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_register(&k618_sconfig_chain, nb);
+}
+EXPORT_SYMBOL_GPL(k618_thermal_register_sconfig_notifier);
+
+int k618_thermal_unregister_sconfig_notifier(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_unregister(&k618_sconfig_chain, nb);
+}
+EXPORT_SYMBOL_GPL(k618_thermal_unregister_sconfig_notifier);
 static int balance_mode;			/* .bss+0x34c */
 static int modem_limit;				/* .bss+0x350 */
 static int wifi_limit;				/* .bss+0x354 */
@@ -306,8 +326,26 @@ static ssize_t name##_store(struct device *dev, struct device_attribute *attr,	\
 }										\
 static DEVICE_ATTR(name, mode, name##_show, name##_store)
 
+static ssize_t sconfig_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(switch_mode));
+}
+
+static ssize_t sconfig_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	int val, prev;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	prev = xchg(&switch_mode, val);
+	if (val != prev)
+		atomic_notifier_call_chain(&k618_sconfig_chain, val, NULL);
+	return count;
+}
+static DEVICE_ATTR(sconfig, 0664, sconfig_show, sconfig_store);
+
 K618_INT_ATTR(temp_state, temp_state, 0664);
-K618_INT_ATTR(sconfig, switch_mode, 0664);
 K618_INT_ATTR(balance_mode, balance_mode, 0664);
 K618_INT_ATTR(modem_limit, modem_limit, 0664);
 K618_INT_ATTR(wifi_limit, wifi_limit, 0664);

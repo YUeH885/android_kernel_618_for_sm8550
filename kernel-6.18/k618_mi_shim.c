@@ -4,28 +4,99 @@
  * madrid module this phone does not load, plus SM8550 (kalama) vendor sysctl aliases for madrid's
  * 6.18 WALT:
  *
- * 1. madrid's WALT (sched-walt.ko) ends its schedule hook with a call to mi_dflt_schedule_hook(),
- *    exported by mist.ko, Xiaomi's "soc performance tuner". mist is not loaded here -- it tunes
- *    madrid's own Xiaomi-modified memlat and bwmon -- so with no request ever pending, a no-op
- *    stub matches its idle behavior.
+ * 1. madrid's WALT (sched-walt.ko) and game scheduler (mi_game.ko) call hooks exported by mist.ko,
+ *    Xiaomi's "soc performance tuner". mist is not loaded here -- it tunes madrid's own
+ *    Xiaomi-modified memlat and bwmon -- so returning disabled (0) from the enable predicates and
+ *    no-op stubs for the remaining hooks matches mist's disabled behavior.
  * 2. SM8550's vendor init.kernel.post_boot-kalama.sh writes the 5.15 input_boost sysctl names
  *    (input_boost_{freq,ms}, powerkey_input_boost_{freq,ms}), whereas madrid's 6.18 WALT exposes
  *    touch_boost_{freq,ms} and powerkey_boost_{freq,ms}. Forward reads and writes transparently.
  * 3. SM8550's vendor Perf HAL (libqti-perfd.so) writes /proc/sys/walt/sched_roottg_control, which
  *    was removed in 6.18 WALT. Provide a writable stub to eliminate open-fail errors.
  */
+#include <linux/cpufreq.h>
 #include <linux/export.h>
+#include <linux/export-internal.h>
 #include <linux/fs.h>
 #include <linux/module.h>
+#include <linux/sched.h>
 #include <linux/sysctl.h>
+#include <linux/workqueue.h>
 
-/* mist's own declaration; madrid publishes no header for it */
+#include "k618_mi_shim.h"
+
+/* mist's own declarations; madrid publishes no headers for it */
 void mi_dflt_schedule_hook(void);
+int mi_dflt_get_latency_enable(void);
+int mist_perf_api_enable(void);
+void trigger_mist_load_tracking(struct workqueue_struct *wq);
+void notify_gflt_frame_period_thresh(unsigned int thresh);
+int mist_update_ddr_freq(int cid, unsigned int freq);
+void mist_set_next_freq_hook(unsigned long util, unsigned int cur,
+			     unsigned long max, unsigned long *freq,
+			     struct cpufreq_policy *policy, bool *need_update);
 
 void mi_dflt_schedule_hook(void)
 {
 }
 EXPORT_SYMBOL(mi_dflt_schedule_hook);
+
+int mi_dflt_get_latency_enable(void)
+{
+	return 0;
+}
+EXPORT_SYMBOL(mi_dflt_get_latency_enable);
+
+int mist_perf_api_enable(void)
+{
+	return 0;
+}
+EXPORT_SYMBOL(mist_perf_api_enable);
+
+/*
+ * gendwarfksyms hashes DWARF parameter names, which stripped prebuilt mist.ko does not carry.
+ * Emit the exact __ksymtab / __kcrctab / __kflagstab entries matching madrid's mist.ko CRCs so
+ * mi_game.ko passes MODVERSIONS without external binary patching.
+ */
+#define EXPORT_MIST_STUB_CRC(sym, crc)	\
+	KSYMTAB_FUNC(sym, "");		\
+	SYMBOL_FLAGS(sym, 0x00);	\
+	SYMBOL_CRC(sym, crc)
+
+static k618_frame_cb_t k618_frame_cb;
+
+void k618_shim_set_frame_cb(k618_frame_cb_t cb)
+{
+	WRITE_ONCE(k618_frame_cb, cb);
+}
+EXPORT_SYMBOL_GPL(k618_shim_set_frame_cb);
+
+void trigger_mist_load_tracking(struct workqueue_struct *wq)
+{
+	k618_frame_cb_t cb = READ_ONCE(k618_frame_cb);
+
+	if (cb)
+		cb(task_tgid_nr(current));
+}
+EXPORT_MIST_STUB_CRC(trigger_mist_load_tracking, 0xfd55ab20);
+
+void notify_gflt_frame_period_thresh(unsigned int thresh)
+{
+}
+EXPORT_MIST_STUB_CRC(notify_gflt_frame_period_thresh, 0x185a4a39);
+
+int mist_update_ddr_freq(int cid, unsigned int freq)
+{
+	return 0;
+}
+EXPORT_MIST_STUB_CRC(mist_update_ddr_freq, 0x04ae2fb2);
+
+void mist_set_next_freq_hook(unsigned long util, unsigned int cur,
+			     unsigned long max, unsigned long *freq,
+			     struct cpufreq_policy *policy, bool *need_update)
+{
+}
+EXPORT_MIST_STUB_CRC(mist_set_next_freq_hook, 0xf53dcdc2);
 
 static char walt_roottg_buf[64] = "0 0";
 

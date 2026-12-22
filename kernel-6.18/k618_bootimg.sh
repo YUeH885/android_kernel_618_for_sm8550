@@ -121,7 +121,7 @@ fi
 # MADRIDMODS="<file.ko> ...": prebuilt modules from the 18 Pro Max's firmware (k618_timg.sh's MADRID)
 # Strip debug info and .BTF: relinking vmlinux with embedded initramfs invalidates module BTF
 # ("Kernel module BTF mismatch detected"), so .BTF only bloats the initramfs and boot.img.
-for f in $(find $S -name "*.ko" -newer $S/Kbuild) $GK $TK $MK ${MADRIDMODS:-}; do
+for f in $(find $S -name "*.ko") $GK $TK $MK ${MADRIDMODS:-}; do
 	[ -f "$f" ] || { echo "missing $f"; exit 1; }
 	$CLANG/llvm-strip --strip-debug --remove-section=.BTF -o $T/mods/lib/modules/$REL/kernel/$(basename $f) $f || exit 1
 done
@@ -161,7 +161,10 @@ for line in open(stock):
         continue
     if k in batch_only:
         continue
-    (load if k in have else miss).append(have.get(k, n))
+    target = have.get(k, n)
+    if target in load or target in miss:
+        continue
+    (load if k in have else miss).append(target)
 # STAGE2: the phone's second-stage order after the first stage's, every module of it we have. The
 # ones we do not are not reported again -- which they are and why is k618_modgap.sh's business.
 if stage2:

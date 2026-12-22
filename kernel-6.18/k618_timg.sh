@@ -6,59 +6,61 @@ D=$(dirname "$(readlink -f "$0")")
 . "$D/env.sh"
 
 
-if [ "${GUARD:-0}" = 1 ]; then
-	PO="k618_probe probe_ms=${PROBE_MS:-60000} deny_write_open=1 allow_vols=${ALLOW_VOLS:-persist}"
-else
-	PO="k618_probe probe_ms=${PROBE_MS:-60000}"
+PROBE=${PROBE:-0}
+if [ "${DEBUG_LOG:-0}" = 1 ] || [ "${GUARD:-0}" = 1 ] || [ -n "${WATCH_COMM:-}${STACK_COMM:-}${DUMP_AT_MS:-}${RET_WATCH:-}${SUSPEND_VETO:-}${NV_VOLS:-}${RAW_DISKS:-}" ]; then
+	PROBE=1
 fi
-PO="$PO deny_panic_ms=0 deny_wait_ms=0"
 
+PO=
+if [ "$PROBE" = 1 ]; then
+	if [ "${GUARD:-0}" = 1 ]; then
+		PO="k618_probe probe_ms=${PROBE_MS:-60000} deny_write_open=1 allow_vols=${ALLOW_VOLS:-persist}"
+	else
+		PO="k618_probe probe_ms=${PROBE_MS:-60000}"
+	fi
+	PO="$PO deny_panic_ms=0 deny_wait_ms=0"
 
-[ -n "${WATCH_COMM:-}" ] && PO="$PO watch_comm=$WATCH_COMM${WATCH_MAX:+ watch_max=$WATCH_MAX}"
-# WATCH_BLOCK=<part of a path>: log both ends of its ioctls, so one that never returns shows up
-[ -n "${WATCH_BLOCK:-}" ] && PO="$PO watch_block=$WATCH_BLOCK"
-# WATCH_SKIP=<ioctl request>: count that one instead of logging it (the DRM property flood)
-[ -n "${WATCH_SKIP:-}" ] && PO="$PO watch_skip=$WATCH_SKIP"
-[ -n "${WATCH_LOG:-}" ] && PO="$PO watch_log=1${WATCH_LOG_TAG:+ watch_log_tag=$WATCH_LOG_TAG}${WATCH_LOG_MAX:+ watch_log_max=$WATCH_LOG_MAX}${WATCH_LOG_COMM:+ watch_log_comm=$WATCH_LOG_COMM}"
+	[ -n "${WATCH_COMM:-}" ] && PO="$PO watch_comm=$WATCH_COMM${WATCH_MAX:+ watch_max=$WATCH_MAX}"
+	# WATCH_BLOCK=<part of a path>: log both ends of its ioctls, so one that never returns shows up
+	[ -n "${WATCH_BLOCK:-}" ] && PO="$PO watch_block=$WATCH_BLOCK"
+	# WATCH_SKIP=<ioctl request>: count that one instead of logging it (the DRM property flood)
+	[ -n "${WATCH_SKIP:-}" ] && PO="$PO watch_skip=$WATCH_SKIP"
+	[ -n "${WATCH_LOG:-}" ] && PO="$PO watch_log=1${WATCH_LOG_TAG:+ watch_log_tag=$WATCH_LOG_TAG}${WATCH_LOG_MAX:+ watch_log_max=$WATCH_LOG_MAX}${WATCH_LOG_COMM:+ watch_log_comm=$WATCH_LOG_COMM}"
 
+	[ -n "${SUSPEND_VETO:-}" ] && PO="$PO suspend_veto=1"
 
-[ -n "${SUSPEND_VETO:-}" ] && PO="$PO suspend_veto=1"
+	case " ${MADRID:-} " in
+		*" sched-walt "*) DEFAULT_WALT_COMPAT=0 ;;
+		*) DEFAULT_WALT_COMPAT=1 ;;
+	esac
+	[ "${WALT_COMPAT:-$DEFAULT_WALT_COMPAT}" = 1 ] && PO="$PO walt_compat=1"
+	# NV_VOLS=modemst1,modemst2,fsc,fsg: the modem's own file system, writable by rmt_storage only
+	# (NV_COMM to name another program). Off by default; set it only after those partitions are backed up.
+	[ -n "${NV_VOLS:-}" ] && PO="$PO nv_vols=$NV_VOLS${NV_COMM:+ nv_comm=$NV_COMM}"
 
+	[ -n "${RAW_DISKS:-}" ] && PO="$PO raw_disks=$RAW_DISKS${RAW_COMM:+ raw_comm=$RAW_COMM}"
+	# STACK_COMM=<process>,... at STACK_AT_MS: where a process that never finishes is waiting
+	[ -n "${STACK_COMM:-}" ] && PO="$PO stack_comm=$STACK_COMM stack_at_ms=${STACK_AT_MS:-13000}${STACK_MAX:+ stack_max=$STACK_MAX}"
+	# DUMP_AT_MS=<ms>,... (up to four): the display as the kernel sees it at those times. DUMP_DRM=<the
+	# display's platform device> prints the DRM device's atomic state (planes, CRTC, connector -- what
+	# debugfs dri/0/state shows), DUMP_FILES=<path>,... reads files into the log (the backlight's level)
+	[ -n "${DUMP_AT_MS:-}" ] && PO="$PO dump_at_ms=$DUMP_AT_MS${DUMP_DRM:+ dump_drm=$DUMP_DRM}${DUMP_FILES:+ dump_files=$DUMP_FILES}"
 
-case " ${MADRID:-} " in
-	*" sched-walt "*) DEFAULT_WALT_COMPAT=0 ;;
-	*) DEFAULT_WALT_COMPAT=1 ;;
-esac
-[ "${WALT_COMPAT:-$DEFAULT_WALT_COMPAT}" = 1 ] && PO="$PO walt_compat=1"
-# NV_VOLS=modemst1,modemst2,fsc,fsg: the modem's own file system, writable by rmt_storage only
-# (NV_COMM to name another program). Off by default; set it only after those partitions are backed up.
-[ -n "${NV_VOLS:-}" ] && PO="$PO nv_vols=$NV_VOLS${NV_COMM:+ nv_comm=$NV_COMM}"
+	[ -n "${RET_WATCH:-}" ] && PO="$PO ret_watch=$RET_WATCH${RET_WATCH_AT_MS:+ ret_watch_at_ms=$RET_WATCH_AT_MS}${RET_WATCH_MAX:+ ret_watch_max=$RET_WATCH_MAX}${DRM_DBG_MASK:+ drm_dbg_mask=$DRM_DBG_MASK}${DRM_DBG_FRAMES:+ drm_dbg_frames=$DRM_DBG_FRAMES}${DRM_DBG_WINDOWS:+ drm_dbg_windows=$DRM_DBG_WINDOWS}"
 
-
-[ -n "${RAW_DISKS:-}" ] && PO="$PO raw_disks=$RAW_DISKS${RAW_COMM:+ raw_comm=$RAW_COMM}"
-# STACK_COMM=<process>,... at STACK_AT_MS: where a process that never finishes is waiting
-[ -n "${STACK_COMM:-}" ] && PO="$PO stack_comm=$STACK_COMM stack_at_ms=${STACK_AT_MS:-13000}${STACK_MAX:+ stack_max=$STACK_MAX}"
-# DUMP_AT_MS=<ms>,... (up to four): the display as the kernel sees it at those times. DUMP_DRM=<the
-# display's platform device> prints the DRM device's atomic state (planes, CRTC, connector -- what
-# debugfs dri/0/state shows), DUMP_FILES=<path>,... reads files into the log (the backlight's level)
-[ -n "${DUMP_AT_MS:-}" ] && PO="$PO dump_at_ms=$DUMP_AT_MS${DUMP_DRM:+ dump_drm=$DUMP_DRM}${DUMP_FILES:+ dump_files=$DUMP_FILES}"
-
-
-[ -n "${RET_WATCH:-}" ] && PO="$PO ret_watch=$RET_WATCH${RET_WATCH_AT_MS:+ ret_watch_at_ms=$RET_WATCH_AT_MS}${RET_WATCH_MAX:+ ret_watch_max=$RET_WATCH_MAX}${DRM_DBG_MASK:+ drm_dbg_mask=$DRM_DBG_MASK}${DRM_DBG_FRAMES:+ drm_dbg_frames=$DRM_DBG_FRAMES}${DRM_DBG_WINDOWS:+ drm_dbg_windows=$DRM_DBG_WINDOWS}"
-
-
-if [ "${DEBUG_LOG:-0}" = 1 ]; then
-	PO="$PO log_part=rawdump log_from=metadata log_start_ms=${LOG_START_MS:-300} log_poll_ms=${LOG_POLL_MS:-20}"
-	PO="$PO log_every_ms=${LOG_EVERY_MS:-2000}"
-	PO="$PO log_slot_kb=4096 log_buf_kb=4096"
-	PO="$PO log_ring_kb=${LOG_RING_KB:-131072} log_ring_ms=${LOG_RING_MS:-20} log_ring_keep_kb=${LOG_RING_KEEP_KB:-32768}"
-	PO="$PO log_ring_skip=${LOG_RING_SKIP:-xiaomi_touch_dev_open,set_src_clk_h8_,qesdsys}"
-	PO="$PO log_ring_batch=${LOG_RING_BATCH:-24} log_stall_ms=${LOG_STALL_MS:-5000}"
+	if [ "${DEBUG_LOG:-0}" = 1 ]; then
+		PO="$PO log_part=rawdump log_from=metadata log_start_ms=${LOG_START_MS:-300} log_poll_ms=${LOG_POLL_MS:-20}"
+		PO="$PO log_every_ms=${LOG_EVERY_MS:-2000}"
+		PO="$PO log_slot_kb=4096 log_buf_kb=4096"
+		PO="$PO log_ring_kb=${LOG_RING_KB:-131072} log_ring_ms=${LOG_RING_MS:-20} log_ring_keep_kb=${LOG_RING_KEEP_KB:-32768}"
+		PO="$PO log_ring_skip=${LOG_RING_SKIP:-xiaomi_touch_dev_open,set_src_clk_h8_,qesdsys}"
+		PO="$PO log_ring_batch=${LOG_RING_BATCH:-24} log_stall_ms=${LOG_STALL_MS:-5000}"
+	fi
 fi
 
 
 PS="${PANICSIG_OPTS:-mode=0 kind_ms=0 context_ms=0 restart_ms=0}"
-PO="$PO;k618_panicsig $PS"
+PO="${PO:+$PO;}k618_panicsig $PS"
 
 
 DEFAULT_LOG_BUF=$([ "${DEBUG_LOG:-0}" = 1 ] && echo 16M || echo 2M)
@@ -70,9 +72,8 @@ CL="${CMDLINE:-log_buf_len=$DEFAULT_LOG_BUF sysctl.kernel.panic_on_oops=0 printk
 
 
 CL="$CL msm_drm.k618_cont_splash=${CONT_SPLASH:-1}"
-# ...and nothing sets this OLED panel's brightness without Xiaomi's own display extension, so the
-# driver sets a fixed level itself when the panel comes up (0 = leave it alone)
-CL="$CL msm_drm.k618_bl_level=${BL_LEVEL:-1200}"
+# Optional bring-up backlight override (0 = leave brightness to mi_disp / MiBrightness).
+[ "${BL_LEVEL:-0}" != 0 ] && CL="$CL msm_drm.k618_bl_level=$BL_LEVEL"
 
 
 [ "${KSU:-1}" = 1 ] && [ "${ALLOW_SHELL:-0}" = 1 ] && CL="$CL kernelsu.allow_shell=1"
@@ -87,7 +88,10 @@ CL="$CL android_arch_task_struct_size=1024 sched_proxy_exec=0 erofs.reserved_pag
 [ -n "${STALL:-}" ] && CL="$CL sysctl.kernel.hung_task_timeout_secs=8 sysctl.kernel.hung_task_all_cpu_backtrace=1 watchdog_thresh=4 softlockup_all_cpu_backtrace=1 hardlockup_all_cpu_backtrace=1 workqueue.watchdog_thresh=8"
 
 
-S2=; FI=; LA=k618_probe; EX="$D/k618_probe.c"; BA=
+S2=; FI=; LA=; EX=; BA=
+if [ "$PROBE" = 1 ]; then
+	LA=k618_probe; EX="$D/k618_probe.c"
+fi
 
 
 MI=
@@ -102,9 +106,11 @@ if [ "${STAGE2:-0}" != 0 ]; then
 	S2=$K618/modgap/rom_modules.load
 	[ "${STAGE2}" != 1 ] && S2=$STAGE2
 	[ -f "$S2" ] || { echo "no $S2 -- run k618_modgap.sh first"; exit 1; }
-	# with the second stage's modules in the list, the probe goes FIRST instead of last: its log
-	# has to be running before them, or a module that takes the phone down leaves nothing behind
-	FI="k618_probe $MI"; LA=
+	# with the second stage's modules in the list, the probe (when enabled) goes FIRST instead of
+	# last so its log is running before batch modules load
+	FI=; [ "$PROBE" = 1 ] && FI=k618_probe
+	[ -n "$MI" ] && FI="${FI:+$FI }$MI"
+	LA=
 
 
 	if [ -n "${GKILOAD-tipc}" ]; then

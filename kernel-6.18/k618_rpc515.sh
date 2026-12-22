@@ -46,7 +46,7 @@ cd $W/common || exit 1
 export PATH=$CLANG:$W/prebuilts/clang-tools/linux-x86/bin:$W/prebuilts/kernel-build-tools/linux_musl-x86/bin:$W/prebuilts/build-tools/linux-x86/bin:/usr/bin:/bin
 # as k618_tp.sh builds the techpacks: the vendor configuration, the chipset selector, and the soc
 # tree's headers ahead of the kernel's own (both have qcom_scm.h and the vendor code wants Qualcomm's)
-KBUILD_EXTRA_SYMBOLS="$S/Module.symvers" make -j$J SOC=$S O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+KBUILD_GENDWARFKSYMS_STABLE=1 KBUILD_EXTRA_SYMBOLS="$S/Module.symvers" make -j$J SOC=$S O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 \
 	CC="$CLANG/clang" LD="$CLANG/ld.lld" M=$D CONFIG_ARCH_KALAMA=y \
 	NOSTDINC_FLAGS="-nostdinc -I$S/include -I$S/include/uapi" \
 	KCFLAGS="-include $TPCONF" modules > $LOG 2>&1
@@ -83,7 +83,7 @@ if [ -d $E ] && [ "${EVA:-1}" != 0 ]; then
 	SY="$SY $D/Module.symvers"
 	find $E \( -name '*.o' -o -name '*.ko' -o -name '.*.cmd' -o -name '*.mod' -o -name '*.mod.c' \
 		-o -name 'modules.order' -o -name 'Module.symvers' \) -delete
-	make -C $W/common O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 M=$E modules -j$J \
+	KBUILD_GENDWARFKSYMS_STABLE=1 make -C $W/common O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 M=$E modules -j$J \
 		KERNEL_SRC=$W/common KERNEL_ROOT=$W/common CONFIG_ARCH_KALAMA=y KBUILD_EXTRA_SYMBOLS="$SY" \
 		NOSTDINC_FLAGS="-nostdinc -I$S/include -I$S/include/uapi $EI" \
 		KCFLAGS="-Wno-error -include $TPCONF -DCONFIG_MSM_ADSPRPC=1" EVA_ROOT=$E UBSAN_SANITIZE=n \

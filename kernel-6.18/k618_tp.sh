@@ -210,7 +210,7 @@ for entry in "${REPOS[@]}"; do
 	# KERNEL_SRC / KERNEL_ROOT: the kernel tree, which their Kbuilds reach into for a few
 	# kernel-internal headers (regmap's internal.h, the clock drivers); Qualcomm's own Makefile
 	# wrapper passes them, and calling make directly does not
-	make -C $W/common O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 M=$D modules -j$J \
+	KBUILD_GENDWARFKSYMS_STABLE=1 make -C $W/common O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 M=$D modules -j$J \
 		KERNEL_SRC=$W/common KERNEL_ROOT=$W/common \
 		CONFIG_ARCH_KALAMA=y KBUILD_EXTRA_SYMBOLS="$SYMS" \
 		NOSTDINC_FLAGS="-nostdinc -I$S/include -I$S/include/uapi$EI" \

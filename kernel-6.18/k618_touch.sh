@@ -48,7 +48,7 @@ obj-m += xiaomi/ fts_spi/
 EOF
 cd $W/common || exit 1
 export PATH=$CLANG:$W/prebuilts/clang-tools/linux-x86/bin:$W/prebuilts/kernel-build-tools/linux_musl-x86/bin:$W/prebuilts/build-tools/linux-x86/bin:/usr/bin:/bin
-KBUILD_EXTRA_SYMBOLS="$S/Module.symvers" make -j$J SOC=$S O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+KBUILD_GENDWARFKSYMS_STABLE=1 KBUILD_EXTRA_SYMBOLS="$S/Module.symvers" make -j$J SOC=$S O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 \
 	CC="$CLANG/clang" LD="$CLANG/ld.lld" M=$D CONFIG_ARCH_KALAMA=y \
 	CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE=m CONFIG_TOUCHSCREEN_ST_FTS_V521_SPI=m \
 	NOSTDINC_FLAGS="-nostdinc -I$S/include -I$S/include/uapi" \

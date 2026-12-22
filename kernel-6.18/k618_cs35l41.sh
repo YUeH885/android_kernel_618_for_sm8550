@@ -56,7 +56,7 @@ export PATH=$CLANG:$W/prebuilts/clang-tools/linux-x86/bin:$W/prebuilts/kernel-bu
 # Upstream code against the GKI's own configuration: no vendor calls, so neither the soc headers
 # nor tp-autoconf.h are wanted here (the soc tree shadows no header these files include -- it has
 # no include/sound, and of include/linux/firmware only qcom/).
-make -j$J O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 CC="$CLANG/clang" LD="$CLANG/ld.lld" M=$D \
+KBUILD_GENDWARFKSYMS_STABLE=1 make -j$J O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 CC="$CLANG/clang" LD="$CLANG/ld.lld" M=$D \
 	modules > $LOG 2>&1
 ret=$?
 K=$D/cs35l41_dlkm.ko

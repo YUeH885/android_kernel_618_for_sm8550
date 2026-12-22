@@ -240,6 +240,11 @@ FILE_EDITS = [
     ("drivers/slimbus/core.c",
      re.compile(r"return slim_eaddr_equal\(&sbdev->e_addr, e_addr\);"),
      "return slim_eaddr_equal(&sbdev->e_addr, (struct slim_eaddr *)e_addr);"),
+    # Clamp boost_freq writes when DDR DCVS is capped so perf-hal requests above the cap
+    # do not fail with -EINVAL.
+    ("drivers/soc/qcom/dcvs/dcvs.c",
+     re.compile(r"\tif \(val > hw->hw_max_freq\)\n\t\treturn -EINVAL;\n"),
+     "\tif (val > hw->hw_max_freq)\n\t\tval = hw->hw_max_freq;\n"),
     # driver_override moved out of struct platform_device into struct device, where it is a small
     # struct with its own lock and may only be set through the helper -- which is what the kernel's
     # own copy of this driver now does (6.18 drivers/slimbus/qcom-ngd-ctrl.c:1542)
@@ -586,7 +591,30 @@ static int k618_of_pci_bus_range(struct device_node *node, struct resource *res)
 
 """
 
+K618_DDR_MAX_PARAM = """static unsigned int ddr_max_khz = 3187000;
+module_param(ddr_max_khz, uint, 0444);
+MODULE_PARM_DESC(ddr_max_khz, "Cap DDR DCVS max frequency in kHz (0 = stock)");
+"""
+
+K618_DDR_MAX_CAP = """\tif (hw_type == DCVS_DDR && ddr_max_khz) {
+\t\tu32 capped_len = 1;
+
+\t\twhile (capped_len < hw->table_len &&
+\t\t       hw->freq_table[capped_len] <= ddr_max_khz)
+\t\t\tcapped_len++;
+\t\tif (capped_len < hw->table_len) {
+\t\t\thw->table_len = capped_len;
+\t\t\tdev_info(dev, "DDR DCVS capped at %u kHz (param=%u)\\n",
+\t\t\t\t hw->freq_table[hw->table_len - 1], ddr_max_khz);
+\t\t}
+\t}
+"""
+
 INSERTS = [
+    ("drivers/soc/qcom/dcvs/dcvs.c", "static struct qcom_dcvs_data\t*dcvs_data;\n",
+     K618_DDR_MAX_PARAM, "after"),
+    ("drivers/soc/qcom/dcvs/dcvs.c", "\thw->table_len = ret;\n",
+     K618_DDR_MAX_CAP, "after"),
     ("drivers/pci/controller/pci-msm.c", True, K618_BUS_RANGE, "after"),
     ("drivers/ufs/host/ufs-qcom.h", "struct ufs_qcom_host {\n", UFS_RES, "before"),
     ("drivers/ufs/host/ufs-qcom.h", re.compile(r"^struct ufs_qcom_host \{\n(?:.*\n)*?(?=^\};\n)", re.M),

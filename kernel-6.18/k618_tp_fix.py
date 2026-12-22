@@ -770,6 +770,47 @@ EDITS += [
      "\tstruct bin_attribute *attr, char *buf, loff_t off,",
      "static ssize_t snapshot_show(struct file *filep, struct kobject *kobj,\n"
      "\tconst struct bin_attribute *attr, char *buf, loff_t off,"),
+    # Cap GPU DDR bandwidth table at 3187 MHz (6400 MT/s) by default to avoid LPDDR5X
+    # high-voltage bins; override with msm_kgsl.gpu_ddr_max_khz=0 for stock table.
+    ("graphics-kernel/kgsl_bus.c",
+     "#include <linux/of.h>\n",
+     "#include <linux/math64.h>\n#include <linux/moduleparam.h>\n#include <linux/of.h>\n"),
+    ("graphics-kernel/kgsl_bus.c",
+     "int kgsl_bus_init(struct kgsl_device *device, struct platform_device *pdev)\n",
+     "static unsigned int gpu_ddr_max_khz = 3187000;\n"
+     "module_param(gpu_ddr_max_khz, uint, 0444);\n"
+     "MODULE_PARM_DESC(gpu_ddr_max_khz, \"Cap GPU DDR bandwidth table max frequency in kHz (0 = stock)\");\n\n"
+     "int kgsl_bus_init(struct kgsl_device *device, struct platform_device *pdev)\n"),
+    ("graphics-kernel/kgsl_bus.c",
+     "\tpwr->ddr_table_count = count;\n\n\tvalidate_pwrlevels(device, pwr->ddr_table, pwr->ddr_table_count);\n",
+     "\tpwr->ddr_table_count = count;\n\n"
+     "\tif (gpu_ddr_max_khz && count > 2) {\n"
+     "\t\t/* Matches Qualcomm's qcom,bus-table-ddr encoding: freq_khz * 4000 / 1024 KBps */\n"
+     "\t\tu64 max_kbps = div_u64((u64)gpu_ddr_max_khz * 4000ULL, 1024ULL);\n"
+     "\t\tint capped = 2;\n\n"
+     "\t\twhile (capped < count && pwr->ddr_table[capped] <= max_kbps)\n"
+     "\t\t\tcapped++;\n"
+     "\t\tif (capped < count) {\n"
+     "\t\t\tint i;\n"
+     "\t\t\tu32 max_idx = capped - 1;\n\n"
+     "\t\t\tpwr->ddr_table_count = capped;\n"
+     "\t\t\tfor (i = 0; i < pwr->num_pwrlevels; i++) {\n"
+     "\t\t\t\tstruct kgsl_pwrlevel *pl = &pwr->pwrlevels[i];\n\n"
+     "\t\t\t\tif (pl->bus_max > max_idx)\n"
+     "\t\t\t\t\tpl->bus_max = max_idx;\n"
+     "\t\t\t\tif (pl->bus_min > pl->bus_max)\n"
+     "\t\t\t\t\tpl->bus_min = pl->bus_max;\n"
+     "\t\t\t\tif (pl->bus_freq > pl->bus_max)\n"
+     "\t\t\t\t\tpl->bus_freq = pl->bus_max;\n"
+     "\t\t\t\tif (pl->bus_freq < pl->bus_min)\n"
+     "\t\t\t\t\tpl->bus_freq = pl->bus_min;\n"
+     "\t\t\t}\n"
+     "\t\t\tdev_info(&pdev->dev,\n"
+     "\t\t\t\t \"GPU DDR table capped at %u kHz (%u KBps, %d/%d levels)\\n\",\n"
+     "\t\t\t\t gpu_ddr_max_khz, pwr->ddr_table[max_idx], capped, count);\n"
+     "\t\t}\n"
+     "\t}\n\n"
+     "\tvalidate_pwrlevels(device, pwr->ddr_table, pwr->ddr_table_count);\n"),
     ("graphics-kernel/kgsl_timeline.c",
      "\treturn !__dma_fence_is_later(fence->seqno, f->timeline->value,\n\t\tfence->ops);",
      "\treturn !__dma_fence_is_later(fence, fence->seqno, f->timeline->value);"),

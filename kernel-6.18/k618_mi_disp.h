@@ -18,11 +18,20 @@ void k618_mi_disp_exit(void);
 /* bind a DSI display (and create its disp-DSI-<n> sysfs device) when its panel is up */
 void k618_mi_disp_attach(struct dsi_display *display);
 
-/* panel enable: fire the POWER event, the reads stock does once the panel is on, panel-on dimming */
+/* panel enable: the reads stock does once the panel is on, panel-on dimming */
 void k618_mi_disp_panel_on(struct dsi_panel *panel);
 
 /* the panel's backlight path passes the 51h level through as a 51_brightness event */
 void k618_mi_disp_bl(struct dsi_panel *panel, u32 bl_lvl);
+
+/* sde_backlight_set_notify(): emit MI_DISP_EVENT_BACKLIGHT before set_backlight */
+void k618_mi_disp_backlight(struct dsi_display *display, u32 brightness);
+
+/* dsi_display_set_power(): emit MI_DISP_EVENT_POWER with SDE_MODE_DPMS_* */
+void k618_mi_disp_power(struct dsi_display *display, u32 power_mode);
+
+/* dsi_display_set_mode(): emit MI_DISP_EVENT_FPS when the refresh rate changes */
+void k618_mi_disp_fps(struct dsi_display *display, u32 new_fps);
 
 /* generic event injection (disp_id, event type, payload length, payload as a u64) */
 void k618_mi_disp_event(int disp_id, u32 type, u32 len, u64 val);

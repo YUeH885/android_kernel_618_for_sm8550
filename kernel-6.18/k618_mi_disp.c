@@ -32,8 +32,9 @@
  *      Feature ids we do not act on (count / round-corner / MI-SF notify ids) are accepted and
  *      stored so the HAL's setDispParam / flat-mode / MI-SF ioctls stop failing.
  *
- *  (3) panel-on dimming: panel enable fires the POWER event and, panel_on_dimming_delay ms later,
+ *  (3) panel-on dimming: panel enable runs the panel reads and, panel_on_dimming_delay ms later,
  *      sends dimming-on (stock mi,panel-on-dimming-delay = 120) -- unless IC dimming is disabled.
+ *      POWER events follow stock dsi_display_set_power() with SDE_MODE_DPMS_* values.
  *
  *  (4) the brightness chain of the phone's own 5.15 msm_drm for this panel (reverse-engineered
  *      from that module): the 1920 Hz PWM switch (16-pulse emission at DBV <=
@@ -171,7 +172,9 @@
 #define DISP_FEATURE_DBI                20
 #define DISP_FEATURE_PEAK_HDR_MODE      27	/* the 13 Ultra's peak HDR (stock set_disp_param 0x18cab8) */
 /* set_disp_param DISP_FEATURE_DC notifies event type 8 (stock 0x18cc74) */
-#define MI_DISP_EVENT_DC 8
+#define MI_DISP_EVENT_DC        8
+/* set_disp_param DISP_FEATURE_FLAT_MODE notifies event type 12 (stock 0x18d464) */
+#define MI_DISP_EVENT_FLAT_MODE 12
 /* the fp_status (feature 12) value that keeps the panel out of AOD (stock 0x18e388) */
 #define K618_FP_AUTH_STOP 4
 
@@ -789,12 +792,26 @@ struct k618_bl {
 
 static struct k618_bl k618_bls[MI_DISP_MAX];
 
+static int k618_disp_id(struct dsi_display *d)
+{
+	return (d && d->display_type && !strcmp(d->display_type, "secondary")) ?
+		MI_DISP_SECONDARY : MI_DISP_PRIMARY;
+}
+
 static int k618_panel_id(struct dsi_panel *panel)
 {
 	struct dsi_display *d = container_of(panel->host, struct dsi_display, host);
 
-	return (d->display_type && !strcmp(d->display_type, "secondary")) ?
-		MI_DISP_SECONDARY : MI_DISP_PRIMARY;
+	return k618_disp_id(d);
+}
+
+static u32 k618_cur_fps(int id)
+{
+	struct dsi_display *d = g_mi && disp_ok(id) ? g_mi->disp[id] : NULL;
+
+	if (d && d->panel && d->panel->cur_mode && d->panel->cur_mode->timing.refresh_rate)
+		return d->panel->cur_mode->timing.refresh_rate;
+	return fps;
 }
 
 /* one "-command-update" property of a timing node into *s (absent = no entries) */
@@ -3159,6 +3176,8 @@ static int k618_set_feature(int disp_id, u32 feature_id, int val)
 		break;
 	case DISP_FEATURE_FLAT_MODE:
 		rc = k618_flat(d, val);
+		if (!rc)
+			k618_notify_u32(disp_id, MI_DISP_EVENT_FLAT_MODE, val);
 		break;
 	case DISP_FEATURE_HBM_BACKLIGHT:
 	case DISP_FEATURE_BACKLIGHT:
@@ -3324,9 +3343,9 @@ static void k618_first_reads(struct k618_bl *b, struct dsi_panel *p)
 }
 
 /*
- * panel enable (dsi_panel_enable(), panel_lock held, the panel just on): POWER event; the reads
- * stock does after it (build id, the 13 Ultra's peak gamma); panel-on dimming unless the panel
- * disables IC dimming
+ * panel enable (dsi_panel_enable(), panel_lock held, the panel just on): the reads stock does
+ * after it (build id, the 13 Ultra's peak gamma); panel-on dimming unless the panel disables IC
+ * dimming (POWER events come from dsi_display_set_power(), as on stock)
  */
 void k618_mi_disp_panel_on(struct dsi_panel *panel)
 {
@@ -3342,7 +3361,6 @@ void k618_mi_disp_panel_on(struct dsi_panel *panel)
 	k618_hw_panel_id(panel);
 	k618_hw_state(panel, true);	/* stock dsi_panel_enable(): lit, the mode's rate */
 	id = k618_panel_id(panel);
-	k618_notify_u32(id, MI_DISP_EVENT_POWER, 1 /* SDE_MODE_DPMS_ON */);
 	b = k618_bl_get(panel);   /* dsi_panel_enable() holds panel_lock */
 	if (b) {
 		k618_first_reads(b, panel);
@@ -3403,6 +3421,37 @@ void k618_mi_disp_bl(struct dsi_panel *panel, u32 bl_lvl)
 			k618_lhbm_dimming(b, panel);
 	}
 	k618_notify_u32(k618_panel_id(panel), MI_DISP_EVENT_51_BRIGHTNESS, bl_lvl);
+}
+
+/*
+ * sde_backlight_set_notify(): emit MI_DISP_EVENT_BACKLIGHT before set_backlight, matching stock
+ * sde_backlight_device_update_status(). Under-display ALS (citsensorservice) subscribes to this
+ * event together with BRIGHTNESS_CLONE to track real screen brightness for leakage subtraction.
+ */
+void k618_mi_disp_backlight(struct dsi_display *display, u32 brightness)
+{
+	if (!g_mi || !display)
+		return;
+	k618_notify_u32(k618_disp_id(display), MI_DISP_EVENT_BACKLIGHT, brightness);
+}
+
+/*
+ * dsi_display_set_power(): emit MI_DISP_EVENT_POWER with the exact SDE_MODE_DPMS_* value
+ * (ON=0, LP1=1, LP2=2, OFF=5), matching stock dsi_display_set_power().
+ */
+void k618_mi_disp_power(struct dsi_display *display, u32 power_mode)
+{
+	if (!g_mi || !display)
+		return;
+	k618_notify_u32(k618_disp_id(display), MI_DISP_EVENT_POWER, power_mode);
+}
+
+/* dsi_display_set_mode(): emit MI_DISP_EVENT_FPS on refresh-rate transitions, matching stock */
+void k618_mi_disp_fps(struct dsi_display *display, u32 new_fps)
+{
+	if (!g_mi || !display || !new_fps)
+		return;
+	k618_notify_u32(k618_disp_id(display), MI_DISP_EVENT_FPS, new_fps);
 }
 
 /* ---- what userspace reads about the panel ---- */
@@ -3661,14 +3710,14 @@ static long k618_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	case _IOC_NR(MI_DISP_IOCTL_GET_BRIGHTNESS): {
 		struct disp_brightness_req *r = (void *)kdata;
 
-		r->brightness = 0;
+		r->brightness = disp_ok(disp_id) ? k618_bls[disp_id].last_bl : 0;
 		r->brightness_clone = disp_ok(disp_id) ? g_mi->brightness_clone[disp_id] : 0;
 		break;
 	}
 	case _IOC_NR(MI_DISP_IOCTL_GET_FPS): {
 		struct disp_fps_info *r = (void *)kdata;
 
-		r->fps = fps;
+		r->fps = k618_cur_fps(disp_id);
 		break;
 	}
 	case _IOC_NR(MI_DISP_IOCTL_GET_PANEL_INFO): {
@@ -3748,7 +3797,7 @@ static ssize_t panel_build_id_show(struct device *d, struct device_attribute *a,
 }
 static DEVICE_ATTR_RO(panel_build_id);
 static ssize_t dynamic_fps_show(struct device *d, struct device_attribute *a, char *b)
-{ return sysfs_emit(b, "%u\n", fps); }
+{ return sysfs_emit(b, "%u\n", k618_cur_fps(k618_dev_id(d))); }
 static DEVICE_ATTR_RO(dynamic_fps);
 static ssize_t max_brightness_clone_show(struct device *d, struct device_attribute *a, char *b)
 { return sysfs_emit(b, "%u\n", k618_max_clone(k618_dev_id(d))); }
@@ -3824,8 +3873,10 @@ static ssize_t flatmode_check_show(struct device *d, struct device_attribute *a,
 static DEVICE_ATTR_RO(flatmode_check);
 static ssize_t hw_vsync_info_show(struct device *d, struct device_attribute *a, char *b)
 {
+	u32 rate = k618_cur_fps(k618_dev_id(d));
+
 	return sysfs_emit(b, "fps: %u.000 vsync_period_ns:%u panel_mode:dsi_cmd panel_type:primary\n",
-			  fps, fps ? 1000000000U / fps : 0);
+			  rate, rate ? 1000000000U / rate : 0);
 }
 static DEVICE_ATTR_RO(hw_vsync_info);
 static ssize_t disp_count_show(struct device *d, struct device_attribute *a, char *b)

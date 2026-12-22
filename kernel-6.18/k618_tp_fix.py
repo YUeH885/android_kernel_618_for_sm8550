@@ -6180,7 +6180,7 @@ EDITS += [
      + _state_block +
      "};\n#endif /* OPLUS_FEATURE_DISPLAY */"),
 
-    # 3. dsi_panel.c: include the hooks; fire panel-on (POWER + dimming) after the panel is up;
+    # 3. dsi_panel.c: include the hooks; fire panel-on (reads + dimming) after the panel is up;
     #    pass the DCS backlight level through as a 51_brightness event.
     # (its own anchor: the k618_bl_level edit owns the one after "dsi_panel.h", and an include
     # wedged in there made that edit apply a second time)
@@ -6221,6 +6221,49 @@ EDITS += [
      "\tdisplay = devm_kzalloc(&pdev->dev, sizeof(*display), GFP_KERNEL);\n",
      "\tk618_mi_disp_init();\n\n"
      "\tdisplay = devm_kzalloc(&pdev->dev, sizeof(*display), GFP_KERNEL);\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\tcase SDE_MODE_DPMS_OFF:\n"
+     "\tdefault:\n"
+     "\t\treturn rc;\n"
+     "\t}\n"
+     "\n"
+     "\tSDE_EVT32(display->panel->power_mode, power_mode, rc);\n"
+     "\tDSI_DEBUG(\"Power mode transition from %d to %d %s\",\n"
+     "\t\t\tdisplay->panel->power_mode, power_mode,\n"
+     "\t\t\trc ? \"failed\" : \"successful\");\n"
+     "\tif (!rc)\n"
+     "\t\tdisplay->panel->power_mode = power_mode;\n",
+     "\tcase SDE_MODE_DPMS_OFF:\n"
+     "\t\tk618_mi_disp_power(display, SDE_MODE_DPMS_OFF);\n"
+     "\t\treturn rc;\n"
+     "\tdefault:\n"
+     "\t\treturn rc;\n"
+     "\t}\n"
+     "\n"
+     "\tSDE_EVT32(display->panel->power_mode, power_mode, rc);\n"
+     "\tDSI_DEBUG(\"Power mode transition from %d to %d %s\",\n"
+     "\t\t\tdisplay->panel->power_mode, power_mode,\n"
+     "\t\t\trc ? \"failed\" : \"successful\");\n"
+     "\tif (!rc) {\n"
+     "\t\tdisplay->panel->power_mode = power_mode;\n"
+     "\t\tk618_mi_disp_power(display, power_mode);\n"
+     "\t}\n"),
+    ("display-drivers/msm/dsi/dsi_display.c",
+     "\tmemcpy(display->panel->cur_mode, &adj_mode, sizeof(adj_mode));\n",
+     "\tif (display->panel->cur_mode->timing.refresh_rate != timing.refresh_rate)\n"
+     "\t\tk618_mi_disp_fps(display, timing.refresh_rate);\n"
+     "\tmemcpy(display->panel->cur_mode, &adj_mode, sizeof(adj_mode));\n"),
+
+    # 4b. sde_connector.c: emit MI_DISP_EVENT_BACKLIGHT before set_backlight (stock 0xbffa8).
+    ("display-drivers/msm/sde/sde_connector.c",
+     "#include \"hfi_connector.h\"\n",
+     "#include \"hfi_connector.h\"\n#include \"mi_disp_k618.h\"\n"),
+    ("display-drivers/msm/sde/sde_connector.c",
+     "\tdisplay = (struct dsi_display *) c_conn->display;\n"
+     "\trc = c_conn->ops.set_backlight(&c_conn->base, c_conn->display, bl_lvl);\n",
+     "\tdisplay = (struct dsi_display *) c_conn->display;\n"
+     "\tk618_mi_disp_backlight(display, brightness);\n"
+     "\trc = c_conn->ops.set_backlight(&c_conn->base, c_conn->display, bl_lvl);\n"),
 
     # 5. Kbuild: link the port into msm_drm -- after the last list, because
     #    msm_drm-$(CONFIG_HDCP_QSEECOM) further up ASSIGNS (:=) msm_drm-y.

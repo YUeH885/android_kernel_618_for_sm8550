@@ -13,6 +13,7 @@
 #include <linux/cpufreq.h>
 #include <linux/cpumask.h>
 #include <linux/ktime.h>
+#include <linux/limits.h>
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -32,6 +33,11 @@
 #define NUM_CLUSTERS		3
 #define MAX_TRACKED_PIDS	8
 #define FPS_WIN_LEN		16
+#define AVG_WIN_LEN		12	/* <= FPS_WIN_LEN; absorbs 120Hz 1-vsync jitter */
+#define AVG_MIN_SAMPLES		4
+#define UP_COOLDOWN_FRAMES	4
+#define PROBE_REBOUND_FRAMES	60
+#define MAX_DOWN_BACKOFF	4
 #define IDLE_TIMEOUT_MS		500
 #define MIN_FRAME_DT_NS		2000000ULL	/* 2 ms */
 #define MAX_FRAME_DT_NS		250000000ULL	/* 250 ms */
@@ -152,10 +158,14 @@ static u32 dt_ring_idx;
 static u32 dt_ring_count;
 static u64 ewma_dt_ns;
 static u64 last_dt_ns;
+static u64 last_avg_dt_ns;
 static u32 cur_target_fps = 60;
 static u32 lower_fps_streak;
-static u32 mild_miss_streak;
+static u32 heavy_miss_streak;
 static u32 good_streak;
+static u32 up_cooldown;
+static u32 down_backoff = 1;
+static u32 frames_since_down = U32_MAX;
 
 static enum feas_game_mode game_mode = FEAS_MODE_NONE;
 static int cur_sconfig = -1;
@@ -320,9 +330,13 @@ static void perfmgr_reset_stream_locked(void)
 	dt_ring_count = 0;
 	ewma_dt_ns = 0;
 	last_dt_ns = 0;
+	last_avg_dt_ns = 0;
 	lower_fps_streak = 0;
-	mild_miss_streak = 0;
+	heavy_miss_streak = 0;
 	good_streak = 0;
+	up_cooldown = 0;
+	down_backoff = 1;
+	frames_since_down = U32_MAX;
 }
 
 static void perfmgr_release_now(void)
@@ -475,11 +489,28 @@ static pid_t select_dominant_pid_locked(pid_t pid, u64 now)
 	return active_pid ? active_pid : pid;
 }
 
+static u64 recent_avg_dt_locked(void)
+{
+	u32 cnt = min_t(u32, dt_ring_count, AVG_WIN_LEN);
+	u64 sum = 0;
+	u32 i, pos;
+
+	if (!cnt)
+		return 0;
+
+	for (i = 0; i < cnt; i++) {
+		pos = (dt_ring_idx + FPS_WIN_LEN - 1 - i) % FPS_WIN_LEN;
+		sum += dt_ring[pos];
+	}
+	return div64_u64(sum, cnt);
+}
+
 static void perfmgr_on_frame(pid_t pid)
 {
 	unsigned long flags;
-	u64 now, dt_ns, budget_ns;
-	int max_lvl, min_lvl, new_lvl;
+	u64 now, dt_ns, avg_dt_ns, budget_ns;
+	u64 up_thresh, down_thresh, heavy_thresh, severe_avg_thresh;
+	int max_lvl, min_lvl, new_lvl, step_up = 0;
 	bool need_apply = false;
 
 	if (!perfmgr_enable)
@@ -514,9 +545,13 @@ static void perfmgr_on_frame(pid_t pid)
 		dt_ring_count = 0;
 		ewma_dt_ns = 0;
 		last_dt_ns = 0;
+		last_avg_dt_ns = 0;
 		lower_fps_streak = 0;
-		mild_miss_streak = 0;
+		heavy_miss_streak = 0;
 		good_streak = 0;
+		up_cooldown = 0;
+		down_backoff = 1;
+		frames_since_down = U32_MAX;
 		cur_target_fps = (fixed_target_fps >= 20 && fixed_target_fps <= 144)
 				 ? fixed_target_fps : 60;
 		cur_level = clamp(START_LEVEL, min_lvl, max_lvl);
@@ -530,7 +565,7 @@ static void perfmgr_on_frame(pid_t pid)
 	total_frames++;
 
 	if (dt_ns < MIN_FRAME_DT_NS || dt_ns > MAX_FRAME_DT_NS) {
-		mild_miss_streak = 0;
+		heavy_miss_streak = 0;
 		good_streak = 0;
 		goto out_unlock;
 	}
@@ -544,39 +579,74 @@ static void perfmgr_on_frame(pid_t pid)
 	if (dt_ring_idx == 0)
 		update_target_fps_locked();
 
+	avg_dt_ns = recent_avg_dt_locked();
+	last_avg_dt_ns = avg_dt_ns;
+
+	if (up_cooldown > 0)
+		up_cooldown--;
+	if (frames_since_down < U32_MAX)
+		frames_since_down++;
+
 	budget_ns = div64_u64(NSEC_PER_SEC, cur_target_fps ? cur_target_fps : 60);
+	up_thresh = div64_u64(budget_ns * (100 + up_margin_pct), 100);
+	down_thresh = div64_u64(budget_ns * (100 + down_margin_pct), 100);
+	heavy_thresh = div64_u64(budget_ns * 120, 100);
+	severe_avg_thresh = div64_u64(budget_ns * 125, 100);
 	new_lvl = clamp(cur_level, min_lvl, max_lvl);
 
-	if (dt_ns > div64_u64(budget_ns * (100 + up_margin_pct), 100)) {
-		if (dt_ns > div64_u64(budget_ns * 140, 100)) {
-			good_streak = 0;
-			new_lvl = min(new_lvl + 2, max_lvl);
-			mild_miss_streak = 0;
-		} else if (dt_ns > div64_u64(budget_ns * 120, 100)) {
-			good_streak = 0;
-			new_lvl = min(new_lvl + 1, max_lvl);
-			mild_miss_streak = 0;
-		} else {
-			mild_miss_streak++;
-			if (mild_miss_streak >= 2) {
-				good_streak = 0;
-				new_lvl = min(new_lvl + 1, max_lvl);
-				mild_miss_streak = 0;
-			}
+	if (dt_ns > heavy_thresh)
+		heavy_miss_streak++;
+	else
+		heavy_miss_streak = 0;
+
+	/*
+	 * Gate step-ups on windowed average frame time (or consecutive heavy misses) instead of
+	 * single-frame dt_ns: on a 120 Hz panel running 60 FPS, a single 1-vsync jitter frame
+	 * (~25 ms) is routinely compensated by an ~8.3 ms next frame and should neither force a
+	 * step-up nor reset good_streak.
+	 */
+	if (dt_ns > up_thresh && up_cooldown == 0) {
+		if (dt_ring_count >= AVG_MIN_SAMPLES && avg_dt_ns > up_thresh) {
+			if (avg_dt_ns > severe_avg_thresh || dt_ns > budget_ns * 2)
+				step_up = 2;
+			else
+				step_up = 1;
+		} else if (heavy_miss_streak >= 2) {
+			if (dt_ns > div64_u64(budget_ns * 150, 100))
+				step_up = 2;
+			else
+				step_up = 1;
 		}
-		if (new_lvl > cur_level)
+	}
+
+	if (step_up > 0) {
+		new_lvl = min(new_lvl + step_up, max_lvl);
+		if (new_lvl > cur_level) {
 			step_ups++;
-	} else {
-		mild_miss_streak = 0;
+			if (frames_since_down <= PROBE_REBOUND_FRAMES)
+				down_backoff = min(down_backoff * 2, (u32)MAX_DOWN_BACKOFF);
+			else
+				down_backoff = 1;
+		}
+		good_streak = 0;
+		heavy_miss_streak = 0;
+		up_cooldown = UP_COOLDOWN_FRAMES;
+	} else if (avg_dt_ns > up_thresh) {
+		good_streak = 0;
+	} else if (avg_dt_ns <= down_thresh && ewma_dt_ns <= up_thresh) {
 		good_streak++;
-		if (good_streak >= max(down_frames, 8U) &&
-		    ewma_dt_ns <= div64_u64(budget_ns * (100 + down_margin_pct), 100)) {
+		if (good_streak >= max(down_frames, 8U) * down_backoff) {
 			if (new_lvl > min_lvl) {
 				new_lvl--;
 				step_downs++;
+				frames_since_down = 0;
+				if (down_backoff > 1)
+					down_backoff = max(1U, down_backoff >> 1);
 			}
 			good_streak = 0;
 		}
+	} else if (good_streak > 0) {
+		good_streak--;
 	}
 
 	if (!feas_clamping || new_lvl != cur_level) {
@@ -603,7 +673,7 @@ static int param_get_status(char *buf, const struct kernel_param *kp)
 	bool clamping;
 	pid_t pid;
 	u32 tfps;
-	u64 ldt, edt, frames, ups, downs;
+	u64 ldt, edt, adt, frames, ups, downs;
 	s32 ckhz[NUM_CLUSTERS] = { 0 };
 	int i;
 
@@ -616,6 +686,7 @@ static int param_get_status(char *buf, const struct kernel_param *kp)
 	tfps = cur_target_fps;
 	ldt = last_dt_ns;
 	edt = ewma_dt_ns;
+	adt = last_avg_dt_ns;
 	frames = total_frames;
 	ups = step_ups;
 	downs = step_downs;
@@ -627,13 +698,14 @@ static int param_get_status(char *buf, const struct kernel_param *kp)
 	mutex_unlock(&qos_lock);
 
 	return sysfs_emit(buf,
-		"enable=%d sconfig=%d mode=%s clamping=%d pid=%d target_fps=%u level=%d/%d cap_khz=%d,%d,%d dt_us=%llu ewma_us=%llu frames=%llu ups=%llu downs=%llu\n",
+		"enable=%d sconfig=%d mode=%s clamping=%d pid=%d target_fps=%u level=%d/%d cap_khz=%d,%d,%d dt_us=%llu avg_us=%llu ewma_us=%llu frames=%llu ups=%llu downs=%llu\n",
 		perfmgr_enable ? 1 : 0, sc,
 		mode == FEAS_MODE_PERF ? "perf" :
 		(mode == FEAS_MODE_BAL ? "bal" : "none"),
 		clamping ? 1 : 0, pid, tfps, lvl, NUM_LEVELS - 1,
 		ckhz[0], ckhz[1], ckhz[2],
-		div64_u64(ldt, 1000), div64_u64(edt, 1000), frames, ups, downs);
+		div64_u64(ldt, 1000), div64_u64(adt, 1000), div64_u64(edt, 1000),
+		frames, ups, downs);
 }
 
 static int perfmgr_sconfig_notify(struct notifier_block *nb, unsigned long val, void *v)
@@ -654,6 +726,7 @@ static int perfmgr_sconfig_notify(struct notifier_block *nb, unsigned long val, 
 		int min_lvl = effective_min_level(max_lvl);
 
 		cur_level = clamp(cur_level, min_lvl, max_lvl);
+		down_backoff = 1;
 	}
 	spin_unlock_irqrestore(&feas_lock, flags);
 

@@ -108,8 +108,12 @@ grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig || { echo "k618_gki
 
 
 python3 -I $K618_DIR/k618_ports.py $W/common || exit 1
-for name in memcomp zsmalloc-free vfs-open; do
-	patch="$K618_DIR/../patches/$name-6.18.patch"
+patches="$K618_DIR/../patches"
+series="$patches/gki-6.18.series"
+[ -s "$series" ] || { echo "k618_gki: missing or empty $series"; exit 1; }
+while IFS= read -r name || [ -n "$name" ]; do
+	case "$name" in ''|'#'*) continue ;; esac
+	patch="$patches/$name-6.18.patch"
 	[ -f "$patch" ] || { echo "k618_gki: missing $patch"; exit 1; }
 	if git -C "$W/common" apply --reverse --check "$patch" 2>/dev/null; then
 		continue
@@ -118,7 +122,7 @@ for name in memcomp zsmalloc-free vfs-open; do
 		&& git -C "$W/common" apply "$patch" \
 		&& echo "k618_gki: applied ${patch##*/}" \
 		|| { echo "k618_gki: could not apply $patch"; exit 1; }
-done
+done < "$series"
 $M gki_defconfig > $O/../gki-config.log 2>&1
 # The modules the phone's second stage loads that are the kernel's own, not a vendor's: MTD (whose
 # block2mtd + mtdoops pair is the ROM's own kernel-oops area on the `oops` partition, with

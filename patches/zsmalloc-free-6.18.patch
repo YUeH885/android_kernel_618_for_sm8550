@@ -1,4 +1,4 @@
-Subject: [PATCH] mm/zsmalloc: reduce lock contention in zs_free()
+Subject: [PATCH] mm/zsmalloc: reduce lock contention and batch page frees in zs_free()
 
 Backport the following Linux commits to ACK 6.18:
 
@@ -8,9 +8,12 @@ Backport the following Linux commits to ACK 6.18:
     mm/zsmalloc: drop pool->lock from zs_free on 64-bit systems
   7ef28e8b81426375ddec0f1c1459767cc9b2df2c (Xueyuan Chen)
     mm/zsmalloc: drop class lock before freeing zspage
+  8934f89c72b695abbb6461d94b74d58d4cda3726 (Sergey Senozhatsky)
+    zsmalloc: free a zspage's pages in one batch
 
 ACK 6.18 still uses per-pool slab caches, so the unlocked free helper
-needs the pool to release the zspage descriptor.
+needs the pool to release the zspage descriptor. Use pagevec.h and
+PAGEVEC_SIZE for this tree's folio_batch API.
 ---
 diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
 --- a/mm/zsmalloc.c
@@ -26,7 +29,15 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
   */
  
  #include <linux/module.h>
-@@ -67,8 +71,8 @@
+@@ -37,6 +41,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/zsmalloc.h>
+ #include <linux/fs.h>
++#include <linux/pagevec.h>
+ #include <linux/workqueue.h>
+ #include <trace/hooks/mm.h>
+ #include "zpdesc.h"
+@@ -67,8 +72,8 @@
  #define MAX_POSSIBLE_PHYSMEM_BITS MAX_PHYSMEM_BITS
  #else
  /*
@@ -37,7 +48,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
   */
  #define MAX_POSSIBLE_PHYSMEM_BITS BITS_PER_LONG
  #endif
-@@ -88,8 +92,23 @@
+@@ -88,8 +93,23 @@
  #define OBJ_TAG_BITS	1
  #define OBJ_TAG_MASK	OBJ_ALLOCATED_TAG
  
@@ -63,7 +74,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  
  #define HUGE_BITS	1
  #define FULLNESS_BITS	4
-@@ -98,9 +117,61 @@
+@@ -98,9 +118,61 @@
  
  #define ZS_MAX_PAGES_PER_ZSPAGE	(_AC(CONFIG_ZSMALLOC_CHAIN_SIZE, UL))
  
@@ -126,7 +137,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  /* each chunk includes extra space to keep handle */
  #define ZS_MAX_ALLOC_SIZE	PAGE_SIZE
  
-@@ -427,10 +498,13 @@
+@@ -427,10 +499,13 @@
  	kmem_cache_free(pool->zspage_cachep, zspage);
  }
  
@@ -142,7 +153,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  }
  
  static inline bool __maybe_unused is_first_zpdesc(struct zpdesc *zpdesc)
-@@ -752,33 +826,36 @@
+@@ -752,33 +827,36 @@
  static void obj_to_location(unsigned long obj, struct zpdesc **zpdesc,
  				unsigned int *obj_idx)
  {
@@ -187,24 +198,76 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  }
  
  static inline bool obj_allocated(struct zpdesc *zpdesc, void *obj,
-@@ -832,13 +909,11 @@
+@@ -832,29 +910,72 @@
  	return 0;
  }
  
 -static void __free_zspage(struct zs_pool *pool, struct size_class *class,
 -				struct zspage *zspage)
-+static inline void __free_zspage_lockless(struct zs_pool *pool,
-+					  struct zspage *zspage)
++/*
++ * Free the pages of a multi-page zspage in one go, see folios_put().
++ * Not inlined, so that the folio_batch is only set up (and, with
++ * CONFIG_INIT_STACK_ALL_ZERO, zero-filled) when there is something
++ * to batch.
++ */
++static noinline void free_page_chain(struct zpdesc *zpdesc)
  {
- 	struct zpdesc *zpdesc, *next;
+-	struct zpdesc *zpdesc, *next;
++	struct zone *zone = zpdesc_zone(zpdesc);
++	struct folio_batch fbatch;
++	int nr = 0;
  
 -	assert_spin_locked(&class->lock);
--
++	static_assert(ZS_MAX_PAGES_PER_ZSPAGE <= PAGEVEC_SIZE);
++
++	folio_batch_init(&fbatch);
++	do {
++		struct zpdesc *next = get_next_zpdesc(zpdesc);
++
++		VM_BUG_ON_PAGE(!zpdesc_is_locked(zpdesc), zpdesc_page(zpdesc));
++		reset_zpdesc(zpdesc);
++		zpdesc_unlock(zpdesc);
++
++		/* NR_ZSPAGES is per zone: one update per same-zone run */
++		if (unlikely(zpdesc_zone(zpdesc) != zone)) {
++			mod_zone_page_state(zone, NR_ZSPAGES, -nr);
++			zone = zpdesc_zone(zpdesc);
++			nr = 0;
++		}
++		nr++;
++
++		folio_batch_add(&fbatch, zpdesc_folio(zpdesc));
++		zpdesc = next;
++	} while (zpdesc);
++
++	mod_zone_page_state(zone, NR_ZSPAGES, -nr);
++	folios_put(&fbatch);
++}
++
++static inline void __free_zspage_lockless(struct zs_pool *pool,
++					  struct zspage *zspage)
++{
++	struct zpdesc *zpdesc;
+ 
  	VM_BUG_ON(get_zspage_inuse(zspage));
  	VM_BUG_ON(zspage->fullness != ZS_INUSE_RATIO_0);
  
-@@ -854,7 +929,13 @@
- 	} while (zpdesc != NULL);
+-	next = zpdesc = get_first_zpdesc(zspage);
+-	do {
++	zpdesc = get_first_zpdesc(zspage);
++	if (get_next_zpdesc(zpdesc)) {
++		free_page_chain(zpdesc);
++	} else {
++		/* Single-page zspage, e.g. a huge object: nothing to batch */
+ 		VM_BUG_ON_PAGE(!zpdesc_is_locked(zpdesc), zpdesc_page(zpdesc));
+-		next = get_next_zpdesc(zpdesc);
+ 		reset_zpdesc(zpdesc);
+ 		zpdesc_unlock(zpdesc);
+ 		zpdesc_dec_zone_page_state(zpdesc);
+ 		zpdesc_put(zpdesc);
+-		zpdesc = next;
+-	} while (zpdesc != NULL);
++	}
  
  	cache_free_zspage(pool, zspage);
 +}
@@ -217,7 +280,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  	class_stat_sub(class, ZS_OBJS_ALLOCATED, class->objs_per_zspage);
  	atomic_long_sub(class->pages_per_zspage, &pool->pages_allocated);
  }
-@@ -1244,7 +1325,7 @@
+@@ -1244,7 +1365,7 @@
  	kunmap_local(vaddr);
  	mod_zspage_inuse(zspage, 1);
  
@@ -226,7 +289,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  	record_obj(handle, obj);
  
  	return obj;
-@@ -1349,37 +1430,97 @@
+@@ -1349,37 +1470,97 @@
  	mod_zspage_inuse(zspage, -1);
  }
  
@@ -338,7 +401,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  	cache_free_handle(pool, handle);
  }
  EXPORT_SYMBOL_GPL(zs_free);
-@@ -1612,9 +1753,6 @@
+@@ -1612,9 +1793,6 @@
  	}
  	zspage_read_unlock(zspage);
  }
@@ -348,7 +411,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  
  static void replace_sub_page(struct size_class *class, struct zspage *zspage,
  				struct zpdesc *newzpdesc, struct zpdesc *oldzpdesc)
-@@ -1681,8 +1819,8 @@
+@@ -1681,8 +1859,8 @@
  	pool = zspage->pool;
  
  	/*
@@ -359,7 +422,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  	 */
  	write_lock(&pool->lock);
  	class = zspage_class(pool, zspage);
-@@ -1718,7 +1856,8 @@
+@@ -1718,7 +1896,8 @@
  
  			old_obj = handle_to_obj(handle);
  			obj_to_location(old_obj, &dummy, &obj_idx);
@@ -369,7 +432,7 @@ diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
  			record_obj(handle, new_obj);
  		}
  	}
-@@ -1848,8 +1987,9 @@
+@@ -1848,8 +2027,9 @@
  	unsigned long pages_freed = 0;
  
  	/*

@@ -196,8 +196,15 @@ def main():
         'parallel_dag_loader': 'parallel DAG (' in (project/'kernel-6.18/k618_load.c').read_text(),
         'zstd_page_fast': 'ZSTD_PAGE_LEVEL' in (source/'crypto/zstd.c').read_text(),
     }
-    for name in ('memcomp', 'zsmalloc-free', 'vfs-open'):
-        patch = project / 'patches' / f'{name}-6.18.patch'
+    patches = project / 'patches'
+    series = [
+        line.strip()
+        for line in (patches / 'gki-6.18.series').read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith('#')
+    ]
+    check(series, 'Empty GKI patch series')
+    for name in series:
+        patch = patches / f'{name}-6.18.patch'
         feature_checks[name.replace('-', '_')] = (
             patch.is_file() and
             subprocess.run(

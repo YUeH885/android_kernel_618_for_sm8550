@@ -108,16 +108,17 @@ grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig || { echo "k618_gki
 
 
 python3 -I $K618_DIR/k618_ports.py $W/common || exit 1
-MC_PATCH=$(readlink -f "$K618_DIR/../patches/memcomp-6.18.patch")
-if [ ! -f "$W/common/mm/memcomp.c" ]; then
-	[ -f "$MC_PATCH" ] || { echo "k618_gki: missing $MC_PATCH"; exit 1; }
-	git -C $W/common apply --check "$MC_PATCH" \
-		&& git -C $W/common apply "$MC_PATCH" \
-		&& echo "k618_gki: applied memcomp-6.18.patch" \
-		|| { echo "k618_gki: could not apply $MC_PATCH"; exit 1; }
-fi
-grep -q 'swap_memcomp_transport' $W/common/include/linux/swap.h \
-	|| { echo "k618_gki: memcomp patch incomplete in swap.h"; exit 1; }
+for name in memcomp zsmalloc-free vfs-open; do
+	patch="$K618_DIR/../patches/$name-6.18.patch"
+	[ -f "$patch" ] || { echo "k618_gki: missing $patch"; exit 1; }
+	if git -C "$W/common" apply --reverse --check "$patch" 2>/dev/null; then
+		continue
+	fi
+	git -C "$W/common" apply --check "$patch" \
+		&& git -C "$W/common" apply "$patch" \
+		&& echo "k618_gki: applied ${patch##*/}" \
+		|| { echo "k618_gki: could not apply $patch"; exit 1; }
+done
 $M gki_defconfig > $O/../gki-config.log 2>&1
 # The modules the phone's second stage loads that are the kernel's own, not a vendor's: MTD (whose
 # block2mtd + mtdoops pair is the ROM's own kernel-oops area on the `oops` partition, with

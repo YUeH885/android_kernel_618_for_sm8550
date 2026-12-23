@@ -42,6 +42,7 @@ bash scripts/run-limited.sh verify
 | 独立上游输入重建 | **通过**：13 个仓库、2 个 vendor 引用、6 个分区、57 个模块哈希（[记录](../provenance/input-validation.json)） |
 | 源码编译 | **通过**：GKI、249 / 249 SoC 模块、30 / 30 Techpack 组，以及 RPC / EVA、触摸 / THP、CS35L41、ToF 模块 |
 | 最终模块与 ABI | **407 个模块（已剥离失效 `.BTF`）、21,334 项内核版本化导入；全部 23,472 项版本化导入与提供该符号的模块或内核逐项核对**；无 CRC 不匹配或 depmod 未解析错误（`zsmalloc` 内建、`zram` 关闭；纳入 `rtg`、`k618_mi_shim`、`sched-walt`、`mi_game`、`perfmgr`） |
+| GKI 源码补丁 | 对 `memcomp`、`zsmalloc-free` 和 `vfs-open` 逐项执行 `git apply --reverse --check`，核对构建目录中的源码已包含补丁 |
 | 内嵌 initramfs 内核 | vmlinux 导出 CRC 与基础 GKI 一致（含 `memcomp`、`zstd_page_fast`、`walt_epss_dt`、`qcom_geni_con_enabled`、`parallel_dag_loader` 及 SoC `gdsc_hw_ctrl_disable`）；内置层与 `overlay.cpio` 一致（419 项，只有模块层），`boot.img` `ramdisk_size=0`，`INITRAMFS_FORCE` 关闭 |
 | boot / AnyKernel3 一致性 | 内核（`Image`，`ramdisk_size=0`）、12 项启动参数及顺序一致；ZIP 不含冗余 `ramdisk-new.cpio.lz4`，必需清单检查通过 |
 | 安装器模拟 † | 上一版源码：Horizon / A 槽、recovery / B 槽均通过，另一槽不变。本次未重跑（见上）；安装脚本除启动参数列表外没有改动，打包时会逐项核对该列表与镜像一致 |

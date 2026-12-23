@@ -33,6 +33,9 @@
 #define NUM_CLUSTERS		3
 #define MAX_TRACKED_PIDS	8
 #define FPS_WIN_LEN		16
+#define CADENCE_TOLERANCE_PCT	8
+#define LOWER_FPS_WINDOWS	3
+#define LOWER_FPS_HOLD_NS	(4ULL * NSEC_PER_SEC)
 #define AVG_WIN_LEN		12	/* <= FPS_WIN_LEN; absorbs 120Hz 1-vsync jitter */
 #define AVG_MIN_SAMPLES		4
 #define UP_COOLDOWN_FRAMES	4
@@ -161,6 +164,10 @@ static u64 last_dt_ns;
 static u64 last_avg_dt_ns;
 static u32 cur_target_fps = 60;
 static u32 lower_fps_streak;
+static u32 lower_candidate;
+static u64 lower_elapsed_ns;
+static bool target_confirmed;
+static u32 applied_fixed_fps;
 static u32 heavy_miss_streak;
 static u32 good_streak;
 static u32 up_cooldown;
@@ -321,11 +328,11 @@ static void perfmgr_schedule_apply(void)
 		queue_work(perfmgr_wq, &apply_work);
 }
 
-static void perfmgr_reset_stream_locked(void)
+static void reset_frame_history_locked(void)
 {
-	feas_clamping = false;
-	active_pid = 0;
-	active_last_ts_ns = 0;
+	target_confirmed = false;
+	lower_candidate = 0;
+	lower_elapsed_ns = 0;
 	dt_ring_idx = 0;
 	dt_ring_count = 0;
 	ewma_dt_ns = 0;
@@ -337,6 +344,15 @@ static void perfmgr_reset_stream_locked(void)
 	up_cooldown = 0;
 	down_backoff = 1;
 	frames_since_down = U32_MAX;
+}
+
+static void perfmgr_reset_stream_locked(void)
+{
+	feas_clamping = false;
+	active_pid = 0;
+	active_last_ts_ns = 0;
+	applied_fixed_fps = 0;
+	reset_frame_history_locked();
 }
 
 static void perfmgr_release_now(void)
@@ -395,13 +411,10 @@ static u32 snap_fps_tier(u32 fps_est)
 static void update_target_fps_locked(void)
 {
 	u64 sorted[FPS_WIN_LEN];
-	u64 p25_dt;
-	u32 fps_fast, candidate;
-
-	if (fixed_target_fps >= 20 && fixed_target_fps <= 144) {
-		cur_target_fps = fixed_target_fps;
-		return;
-	}
+	u64 p25_dt, span = 0, paced_span;
+	const u64 window = FPS_WIN_LEN * NSEC_PER_SEC;
+	u32 fps_fast, candidate, i;
+	bool on_pace;
 
 	if (dt_ring_count < FPS_WIN_LEN)
 		return;
@@ -420,18 +433,46 @@ static void update_target_fps_locked(void)
 	fps_fast = (u32)div64_u64(NSEC_PER_SEC, p25_dt);
 	candidate = snap_fps_tier(fps_fast);
 
-	if (candidate > cur_target_fps) {
+	for (i = 0; i < FPS_WIN_LEN; i++)
+		span += sorted[i];
+
+	/* Normalize the window duration to the candidate frame budget. */
+	paced_span = span * candidate;
+	on_pace = paced_span >= window * (100 - CADENCE_TOLERANCE_PCT) / 100 &&
+		  paced_span <= window * (100 + CADENCE_TOLERANCE_PCT) / 100;
+	if (candidate >= cur_target_fps) {
+		if (candidate > cur_target_fps)
+			target_confirmed = false;
 		cur_target_fps = candidate;
+		if (on_pace)
+			target_confirmed = true;
 		lower_fps_streak = 0;
-	} else if (candidate < cur_target_fps) {
-		lower_fps_streak++;
-		if (lower_fps_streak >= 3) {
-			cur_target_fps = candidate;
-			lower_fps_streak = 0;
-		}
-	} else {
-		lower_fps_streak = 0;
+		return;
 	}
+
+	/*
+	 * A saturated game and a new frame limiter can produce identical
+	 * intervals. Protect a demonstrated cadence through short drops, but
+	 * still learn a sustained cap. Keep startup and 30 FPS menus quick.
+	 */
+	if (!on_pace) {
+		lower_fps_streak = 0;
+		return;
+	}
+	if (!lower_fps_streak || candidate != lower_candidate) {
+		lower_candidate = candidate;
+		lower_fps_streak = 0;
+		lower_elapsed_ns = 0;
+	}
+	lower_elapsed_ns += span;
+	if (++lower_fps_streak < LOWER_FPS_WINDOWS)
+		return;
+	if (target_confirmed && candidate > 30 && lower_elapsed_ns < LOWER_FPS_HOLD_NS)
+		return;
+
+	cur_target_fps = candidate;
+	target_confirmed = true;
+	lower_fps_streak = 0;
 }
 
 static pid_t select_dominant_pid_locked(pid_t pid, u64 now)
@@ -505,6 +546,13 @@ static u64 recent_avg_dt_locked(void)
 	return div64_u64(sum, cnt);
 }
 
+static u32 fixed_fps_request(void)
+{
+	u32 fps = READ_ONCE(fixed_target_fps);
+
+	return fps >= 20 && fps <= 144 ? fps : 0;
+}
+
 static void perfmgr_on_frame(pid_t pid)
 {
 	unsigned long flags;
@@ -512,6 +560,7 @@ static void perfmgr_on_frame(pid_t pid)
 	u64 up_thresh, down_thresh, heavy_thresh, severe_avg_thresh;
 	int max_lvl, min_lvl, new_lvl, step_up = 0;
 	bool need_apply = false;
+	u32 requested_fps;
 
 	if (!perfmgr_enable)
 		return;
@@ -541,19 +590,9 @@ static void perfmgr_on_frame(pid_t pid)
 	if (active_pid != pid) {
 		active_pid = pid;
 		active_last_ts_ns = now;
-		dt_ring_idx = 0;
-		dt_ring_count = 0;
-		ewma_dt_ns = 0;
-		last_dt_ns = 0;
-		last_avg_dt_ns = 0;
-		lower_fps_streak = 0;
-		heavy_miss_streak = 0;
-		good_streak = 0;
-		up_cooldown = 0;
-		down_backoff = 1;
-		frames_since_down = U32_MAX;
-		cur_target_fps = (fixed_target_fps >= 20 && fixed_target_fps <= 144)
-				 ? fixed_target_fps : 60;
+		reset_frame_history_locked();
+		applied_fixed_fps = fixed_fps_request();
+		cur_target_fps = applied_fixed_fps ?: 60;
 		cur_level = clamp(START_LEVEL, min_lvl, max_lvl);
 		feas_clamping = true;
 		need_apply = true;
@@ -564,7 +603,20 @@ static void perfmgr_on_frame(pid_t pid)
 	active_last_ts_ns = now;
 	total_frames++;
 
+	requested_fps = fixed_fps_request();
+	if (requested_fps != applied_fixed_fps) {
+		/* Discard samples collected under a different frame budget. */
+		reset_frame_history_locked();
+		applied_fixed_fps = requested_fps;
+		cur_target_fps = requested_fps ?: 60;
+	}
+
 	if (dt_ns < MIN_FRAME_DT_NS || dt_ns > MAX_FRAME_DT_NS) {
+		if (dt_ns > MAX_FRAME_DT_NS) {
+			lower_fps_streak = 0;
+			dt_ring_count = 0;
+			dt_ring_idx = 0;
+		}
 		heavy_miss_streak = 0;
 		good_streak = 0;
 		goto out_unlock;
@@ -576,7 +628,7 @@ static void perfmgr_on_frame(pid_t pid)
 	dt_ring_idx = (dt_ring_idx + 1) % FPS_WIN_LEN;
 	if (dt_ring_count < FPS_WIN_LEN)
 		dt_ring_count++;
-	if (dt_ring_idx == 0)
+	if (!applied_fixed_fps && dt_ring_idx == 0)
 		update_target_fps_locked();
 
 	avg_dt_ns = recent_avg_dt_locked();

@@ -194,6 +194,10 @@ def main():
         'qcom_geni_con_enabled': 'k618 qcom_geni_con_enabled' in (source/'drivers/tty/serial/qcom_geni_serial.c').read_text(),
         'gdsc_hw_ctrl_disable': 'k618: allow gdsc_disable under HW_CONTROL_MASK' in (build/'soc/drivers/clk/qcom/gdsc-regulator.c').read_text(),
         'parallel_dag_loader': 'parallel DAG (' in (project/'kernel-6.18/k618_load.c').read_text(),
+        'zstd_repeat_tail': (
+            'if (diff == 1) { ZSTD_memset(op, *ip, length); return; }'
+            in ' '.join((source/'lib/zstd/decompress/zstd_decompress_block.c').read_text().split())
+        ),
         'zstd_page_fast': 'ZSTD_PAGE_LEVEL' in (source/'crypto/zstd.c').read_text(),
     }
     patches = project / 'patches'

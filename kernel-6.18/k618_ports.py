@@ -717,6 +717,22 @@ static int zstd_decompress(struct acomp_req *req)
 ])
 
 
+# Memcomp pages often end in a long zero run. Offset one repeats the
+# previous byte, so the decoder need not load from each preceding store.
+change("zstd_repeat_tail", [
+    ("lib/zstd/decompress/zstd_decompress_block.c",
+     """    if (ovtype == ZSTD_overlap_src_before_dst) {
+        /* Copy 8 bytes and ensure the offset >= 8 when there can be overlap. */""",
+     """    if (ovtype == ZSTD_overlap_src_before_dst) {
+        /* A distance-one match repeats a single byte, including nonzero runs. */
+        if (diff == 1) {
+            ZSTD_memset(op, *ip, length);
+            return;
+        }
+        /* Copy 8 bytes and ensure the offset >= 8 when there can be overlap. */""", 1),
+])
+
+
 def apply_change(root, name, edits):
     files = {}
     for rel, _, _, _ in edits:

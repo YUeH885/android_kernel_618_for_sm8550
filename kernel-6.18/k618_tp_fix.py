@@ -5032,425 +5032,18 @@ EDITS += [
 ]
 
 EDITS += [
-
-
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.h",
-     "/**\n"
-     " * dp_rx_peer_map_handler() - handle peer map event from firmware\n",
-     "/*\n"
-     " * k618: Wi-Fi 1 -- an LFR3 roam makes the new peer in the firmware, and its HTT peer map can come\n"
-     " * before the host's roam sync has made that peer; see dp_k618_map_stash() in dp_peer.c\n"
-     " */\n"
-     "void dp_k618_map_replay(struct dp_soc *soc, uint8_t vdev_id, uint8_t *peer_mac);\n"
-     "void dp_k618_map_forget(struct dp_soc *soc, uint8_t vdev_id);\n"
-     "void dp_k618_addba_stash(struct dp_soc *soc, uint16_t peer_id, uint8_t tid,\n"
-     "\t\t\t\t\t\t uint16_t win_sz);\n"
-     "void dp_k618_addba_flush(struct dp_soc *soc, uint16_t peer_id, bool apply);\n"
-     "\n"
-     "/**\n"
-     " * dp_rx_peer_map_handler() - handle peer map event from firmware\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c",
-     "QDF_STATUS\n"
-     "dp_rx_peer_map_handler(struct dp_soc *soc, uint16_t peer_id,\n",
-     """/* Device compatibility. */
-#include <linux/bottom_half.h>
-#include <linux/spinlock.h>
-
-#define K618_EARLY_KEEP 8
-#define K618_ALL_VDEVS  0xff
-
-struct k618_early_map {
-	struct dp_soc *soc;
-	uint32_t seq;
-	uint16_t peer_id;
-	uint16_t hw_peer_id;
-	uint16_t ast_hash;
-	uint8_t vdev_id;
-	uint8_t mac[QDF_MAC_ADDR_SIZE];
-};
-
-static struct k618_early_map k618_early_maps[K618_EARLY_KEEP];
-static uint32_t k618_early_seq;
-static DEFINE_SPINLOCK(k618_early_map_lock);
-
-/* the entry for this id or this peer, else a free one, else the oldest (*evicted set) */
-static struct k618_early_map *k618_early_slot(struct dp_soc *soc,
-											  uint16_t peer_id,
-											  uint8_t vdev_id, uint8_t *mac,
-											  bool *evicted)
-{
-	struct k618_early_map *e, *free = NULL, *oldest = NULL;
-	int i;
-
-	for (i = 0; i < K618_EARLY_KEEP; i++) {
-		e = &k618_early_maps[i];
-		if (!e->soc) {
-			if (!free)
-				free = e;
-			continue;
-		}
-		if (e->soc == soc &&
-			(e->peer_id == peer_id ||
-			 (e->vdev_id == vdev_id &&
-			  !qdf_mem_cmp(e->mac, mac, QDF_MAC_ADDR_SIZE))))
-			return e;
-		if (!oldest || (int32_t)(e->seq - oldest->seq) < 0)
-			oldest = e;
-	}
-	if (free)
-		return free;
-	*evicted = true;
-	return oldest;
-}
-
-static void dp_k618_map_stash(struct dp_soc *soc, uint16_t peer_id,
-							  uint16_t hw_peer_id, uint8_t vdev_id,
-							  uint8_t *mac, uint16_t ast_hash)
-{
-	struct k618_early_map *slot;
-	bool evicted = false;
-
-	spin_lock_bh(&k618_early_map_lock);
-	slot = k618_early_slot(soc, peer_id, vdev_id, mac, &evicted);
-	slot->soc = soc;
-	slot->seq = ++k618_early_seq;
-	slot->peer_id = peer_id;
-	slot->hw_peer_id = hw_peer_id;
-	slot->ast_hash = ast_hash;
-	slot->vdev_id = vdev_id;
-	qdf_mem_copy(slot->mac, mac, QDF_MAC_ADDR_SIZE);
-	spin_unlock_bh(&k618_early_map_lock);
-
-	dp_err(\"k618: peer map of peer_id %u (\" QDF_MAC_ADDR_FMT \", vdev %u) found no peer to take it, kept%s\",
-		   peer_id, QDF_MAC_ADDR_REF(mac), vdev_id,
-		   evicted ? \" (table full, the oldest dropped)\" : \"\");
-}
-
-static void dp_k618_map_drop(struct dp_soc *soc, uint16_t peer_id)
-{
-	int i;
-
-	spin_lock_bh(&k618_early_map_lock);
-	for (i = 0; i < K618_EARLY_KEEP; i++)
-		if (k618_early_maps[i].soc == soc &&
-			k618_early_maps[i].peer_id == peer_id)
-			k618_early_maps[i].soc = NULL;
-	spin_unlock_bh(&k618_early_map_lock);
-	dp_k618_addba_flush(soc, peer_id, false);
-}
-
-/* the vdev (or, K618_ALL_VDEVS, the whole DP soc) goes away: its kept maps with it */
-void dp_k618_map_forget(struct dp_soc *soc, uint8_t vdev_id)
-{
-	int i, n = 0;
-
-	spin_lock_bh(&k618_early_map_lock);
-	for (i = 0; i < K618_EARLY_KEEP; i++) {
-		struct k618_early_map *e = &k618_early_maps[i];
-
-		if (e->soc == soc &&
-			(vdev_id == K618_ALL_VDEVS || e->vdev_id == vdev_id)) {
-			e->soc = NULL;
-			n++;
-		}
-	}
-	spin_unlock_bh(&k618_early_map_lock);
-	if (vdev_id == K618_ALL_VDEVS)
-		dp_k618_addba_flush(soc, HTT_INVALID_PEER, false);
-	if (n)
-		dp_err(\"k618: %d kept peer map(s) dropped with vdev %u\", n, vdev_id);
-}
-
-void dp_k618_map_replay(struct dp_soc *soc, uint8_t vdev_id, uint8_t *peer_mac)
-{
-	struct k618_early_map m = { 0 };
-	bool have = false, busy;
-	int i;
-
-	spin_lock_bh(&k618_early_map_lock);
-	for (i = 0; i < K618_EARLY_KEEP; i++) {
-		struct k618_early_map *e = &k618_early_maps[i];
-
-		if (e->soc == soc && e->vdev_id == vdev_id &&
-			!qdf_mem_cmp(e->mac, peer_mac, QDF_MAC_ADDR_SIZE)) {
-			m = *e;
-			e->soc = NULL;
-			have = true;
-			break;
-		}
-	}
-	spin_unlock_bh(&k618_early_map_lock);
-	if (!have)
-		return;
-
-	qdf_spin_lock_bh(&soc->peer_map_lock);
-	busy = m.peer_id >= soc->max_peer_id ||
-		   soc->peer_id_to_obj_map[m.peer_id];
-	qdf_spin_unlock_bh(&soc->peer_map_lock);
-	if (busy) {
-		dp_err(\"k618: peer_id %u (\" QDF_MAC_ADDR_FMT \") is taken, early map not replayed\",
-			   m.peer_id, QDF_MAC_ADDR_REF(peer_mac));
-		return;
-	}
-
-	dp_err(\"k618: replaying the early peer map: peer_id %u (\" QDF_MAC_ADDR_FMT \", vdev %u)\",
-		   m.peer_id, QDF_MAC_ADDR_REF(peer_mac), vdev_id);
-	local_bh_disable();
-	dp_rx_peer_map_handler(soc, m.peer_id, m.hw_peer_id, m.vdev_id,
-						   m.mac, m.ast_hash, 0);
-	local_bh_enable();
-	dp_k618_addba_flush(soc, m.peer_id, true);
-}
-
-QDF_STATUS
-dp_rx_peer_map_handler(struct dp_soc *soc, uint16_t peer_id,
-"""),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c",
-     "\t\tpeer = dp_peer_find_add_id(soc, peer_mac_addr, peer_id,\n"
-     "\t\t\t\t\t   hw_peer_id, vdev_id,\n"
-     "\t\t\t\t\t   CDP_LINK_PEER_TYPE);\n"
-     "\n"
-     "\t\tif (peer) {\n",
-     "\t\tpeer = dp_peer_find_add_id(soc, peer_mac_addr, peer_id,\n"
-     "\t\t\t\t\t   hw_peer_id, vdev_id,\n"
-     "\t\t\t\t\t   CDP_LINK_PEER_TYPE);\n"
-     "\n"
-     "\t\t/* k618: Wi-Fi 1 -- every map is logged; one no peer took is kept */\n"
-     "\t\tdp_err(\"k618: peer map peer_id %u hw %u vdev %u \" QDF_MAC_ADDR_FMT \": %s\",\n"
-     "\t\t\t   peer_id, hw_peer_id, vdev_id,\n"
-     "\t\t\t   QDF_MAC_ADDR_REF(peer_mac_addr),\n"
-     "\t\t\t   peer ? \"mapped\" : \"no peer took it\");\n"
-     "\t\tif (!peer)\n"
-     "\t\t\tdp_k618_map_stash(soc, peer_id, hw_peer_id, vdev_id,\n"
-     "\t\t\t\t\t\t\t  peer_mac_addr, ast_hash);\n"
-     "\n"
-     "\t\tif (peer) {\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c",
-     "\t/* Peer map event for WDS ast entry get the peer from\n"
-     "\t * obj map\n"
-     "\t */\n"
-     "\tif (is_wds) {\n",
-     "\t/* Peer map event for WDS ast entry get the peer from\n"
-     "\t * obj map\n"
-     "\t */\n"
-     "\tif (is_wds) {\n"
-     "\t\tdp_err(\"k618: peer map peer_id %u hw %u vdev %u \" QDF_MAC_ADDR_FMT \": as a WDS entry\",\n"
-     "\t\t\t   peer_id, hw_peer_id, vdev_id,\n"
-     "\t\t\t   QDF_MAC_ADDR_REF(peer_mac_addr));\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c",
-     "\t\t} else {\n"
-     "\t\t\tdp_peer_unref_delete(peer, DP_MOD_ID_CONFIG);\n"
-     "\t\t\tQDF_ASSERT(0);\n"
-     "\t\t\treturn NULL;\n"
-     "\t\t}\n"
-     "\t\tdp_peer_find_id_to_obj_add(soc, peer, peer_id);\n",
-     "\t\t} else {\n"
-     "\t\t\tdp_err(\"k618: peer \" QDF_MAC_ADDR_FMT \" still holds peer_id %u, map of %u not taken\",\n"
-     "\t\t\t\t   QDF_MAC_ADDR_REF(peer_mac_addr), peer->peer_id,\n"
-     "\t\t\t\t   peer_id);\n"
-     "\t\t\tdp_peer_unref_delete(peer, DP_MOD_ID_CONFIG);\n"
-     "\t\t\tQDF_ASSERT(0);\n"
-     "\t\t\treturn NULL;\n"
-     "\t\t}\n"
-     "\t\tdp_peer_find_id_to_obj_add(soc, peer, peer_id);\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_peer.c",
-     "\tDP_STATS_INC(soc, t2h_msg_stats.peer_unmap, 1);\n",
-     "\tDP_STATS_INC(soc, t2h_msg_stats.peer_unmap, 1);\n"
-     "\t/* k618: Wi-Fi 1 -- every unmap is logged; a kept early map of this id is void */\n"
-     "\tdp_err(\"k618: peer unmap peer_id %u vdev %u is_wds %u\", peer_id,\n"
-     "\t\t   vdev_id, is_wds);\n"
-     "\tdp_k618_map_drop(soc, peer_id);\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c",
-     "\t\t\tdp_peer_update_state(soc, peer, DP_PEER_STATE_INIT);\n"
-     "\n"
-     "\t\tdp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);\n"
-     "\t\treturn QDF_STATUS_SUCCESS;\n",
-     "\t\t\tdp_peer_update_state(soc, peer, DP_PEER_STATE_INIT);\n"
-     "\n"
-     "\t\tdp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);\n"
-     "\t\t/* k618: Wi-Fi 1 -- a peer map that came before this peer, see dp_k618_map_stash() */\n"
-     "\t\tdp_err(\"k618: peer create \" QDF_MAC_ADDR_FMT \" vdev %u: reused, peer_id %u\",\n"
-     "\t\t\t   QDF_MAC_ADDR_REF(peer_mac_addr), vdev_id, peer->peer_id);\n"
-     "\t\tdp_k618_map_replay(soc, vdev_id, peer_mac_addr);\n"
-     "\t\treturn QDF_STATUS_SUCCESS;\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c",
-     "\tdp_peer_update_state(soc, peer, DP_PEER_STATE_INIT);\n"
-     "\n"
-     "\tdp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);\n"
-     "\n"
-     "\treturn QDF_STATUS_SUCCESS;\n"
-     "fail:\n",
-     "\tdp_peer_update_state(soc, peer, DP_PEER_STATE_INIT);\n"
-     "\n"
-     "\tdp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);\n"
-     "\n"
-     "\t/* k618: Wi-Fi 1 -- a peer map that came before this peer, see dp_k618_map_stash() */\n"
-     "\tdp_err(\"k618: peer create \" QDF_MAC_ADDR_FMT \" vdev %u: new\",\n"
-     "\t\t   QDF_MAC_ADDR_REF(peer_mac_addr), vdev_id);\n"
-     "\tdp_k618_map_replay(soc, vdev_id, peer_mac_addr);\n"
-     "\n"
-     "\treturn QDF_STATUS_SUCCESS;\n"
-     "fail:\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c",
-     "\tpeer->valid = 0;\n"
-     "\n"
-     "\tdp_rx_fst_inv_peer_id(soc, peer);\n",
-     "\tpeer->valid = 0;\n"
-     "\tdp_err(\"k618: peer delete \" QDF_MAC_ADDR_FMT \" vdev %u peer_id %u state %u\",\n"
-     "\t\t   QDF_MAC_ADDR_REF(peer->mac_addr.raw), vdev_id, peer->peer_id,\n"
-     "\t\t   peer->peer_state);\t/* k618: Wi-Fi 1 */\n"
-     "\n"
-     "\tdp_rx_fst_inv_peer_id(soc, peer);\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c",
-     "\tif (!vdev)\n"
-     "\t\treturn QDF_STATUS_E_FAILURE;\n"
-     "\n"
-     "\tsoc->arch_ops.txrx_vdev_detach(soc, vdev);\n",
-     "\tif (!vdev)\n"
-     "\t\treturn QDF_STATUS_E_FAILURE;\n"
-     "\n"
-     "\tdp_k618_map_forget(soc, vdev_id);\t/* k618: Wi-Fi 1 */\n"
-     "\tsoc->arch_ops.txrx_vdev_detach(soc, vdev);\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_main.c",
-     "\tstruct dp_soc *soc = (struct dp_soc *)txrx_soc;\n"
-     "\n"
-     "\tsoc->arch_ops.txrx_soc_deinit(soc);\n"
-     "}\n",
-     "\tstruct dp_soc *soc = (struct dp_soc *)txrx_soc;\n"
-     "\n"
-     "\tdp_k618_map_forget(soc, 0xff);\t/* k618: Wi-Fi 1 -- every vdev */\n"
-     "\tsoc->arch_ops.txrx_soc_deinit(soc);\n"
-     "}\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c",
-     "/**\n"
-     " * dp_htt_rx_addba_handler() - RX Addba HTT msg handler\n",
-     "/*\n"
-     " * k618: Wi-Fi 1. An RX ADDBA of the firmware's new peer can come with its early peer map (see\n"
-     " * dp_k618_map_stash() in dp_peer.c); it is kept until that map is replayed (then replayed itself)\n"
-     " * or the id is unmapped or the DP soc goes away.\n"
-     " */\n"
-     "#include <linux/bottom_half.h>\n"
-     "#include <linux/spinlock.h>\n"
-     "\n"
-     "#define K618_EARLY_ADDBA_KEEP 16\n"
-     "\n"
-     "struct k618_early_addba {\n"
-     "\tstruct dp_soc *soc;\n"
-     "\tuint32_t seq;\n"
-     "\tuint16_t peer_id;\n"
-     "\tuint16_t win_sz;\n"
-     "\tuint8_t tid;\n"
-     "};\n"
-     "\n"
-     "static struct k618_early_addba k618_early_addbas[K618_EARLY_ADDBA_KEEP];\n"
-     "static uint32_t k618_early_addba_seq;\n"
-     "static DEFINE_SPINLOCK(k618_early_addba_lock);\n"
-     "\n"
-     "void dp_k618_addba_stash(struct dp_soc *soc, uint16_t peer_id, uint8_t tid,\n"
-     "\t\t\t\t\t\t uint16_t win_sz)\n"
-     "{\n"
-     "\tstruct k618_early_addba *e, *slot = NULL, *free = NULL, *oldest = NULL;\n"
-     "\tint i;\n"
-     "\n"
-     "\tspin_lock_bh(&k618_early_addba_lock);\n"
-     "\tfor (i = 0; i < K618_EARLY_ADDBA_KEEP; i++) {\n"
-     "\t\te = &k618_early_addbas[i];\n"
-     "\t\tif (!e->soc) {\n"
-     "\t\t\tif (!free)\n"
-     "\t\t\t\tfree = e;\n"
-     "\t\t\tcontinue;\n"
-     "\t\t}\n"
-     "\t\tif (e->soc == soc && e->peer_id == peer_id && e->tid == tid) {\n"
-     "\t\t\tslot = e;\n"
-     "\t\t\tbreak;\n"
-     "\t\t}\n"
-     "\t\tif (!oldest || (int32_t)(e->seq - oldest->seq) < 0)\n"
-     "\t\t\toldest = e;\n"
-     "\t}\n"
-     "\tif (!slot)\n"
-     "\t\tslot = free ? free : oldest;\n"
-     "\tslot->soc = soc;\n"
-     "\tslot->seq = ++k618_early_addba_seq;\n"
-     "\tslot->peer_id = peer_id;\n"
-     "\tslot->tid = tid;\n"
-     "\tslot->win_sz = win_sz;\n"
-     "\tspin_unlock_bh(&k618_early_addba_lock);\n"
-     "\n"
-     "\tdp_err(\"k618: RX ADDBA of peer_id %u tid %u win %u before its peer map, kept\",\n"
-     "\t\t   peer_id, tid, win_sz);\n"
-     "}\n"
-     "\n"
-     "/**\n"
-     " * dp_htt_rx_addba_handler() - RX Addba HTT msg handler\n"),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c",
-     "\tif (!peer) {\n"
-     "\t\tdp_err(\"Peer not found peer id %d\", peer_id);\n"
-     "\t\treturn;\n"
-     "\t}\n"
-     "\n"
-     "\tstatus = dp_addba_requestprocess_wifi3(",
-     "\tif (!peer) {\n"
-     "\t\tdp_err(\"Peer not found peer id %d\", peer_id);\n"
-     "\t\tdp_k618_addba_stash(soc, peer_id, tid, win_sz);\t/* k618: Wi-Fi 1 */\n"
-     "\t\treturn;\n"
-     "\t}\n"
-     "\n"
-     "\tstatus = dp_addba_requestprocess_wifi3("),
-    ("wlan/qca-wifi-host-cmn/dp/wifi3.0/dp_htt.c",
-     "\tdp_info(\"PeerID %d BAW %d TID %d stat %d\",\n"
-     "\t\tpeer_id, win_sz, tid, status);\n"
-     "}\n",
-     "\tdp_info(\"PeerID %d BAW %d TID %d stat %d\",\n"
-     "\t\tpeer_id, win_sz, tid, status);\n"
-     "}\n"
-     "\n"
-     "/*\n"
-     " * k618: Wi-Fi 1 -- the kept RX ADDBAs of peer_id (HTT_INVALID_PEER: all of this soc's): replayed\n"
-     " * (apply, after the id's early map was) or dropped\n"
-     " */\n"
-     "void dp_k618_addba_flush(struct dp_soc *soc, uint16_t peer_id, bool apply)\n"
-     "{\n"
-     "\tstruct k618_early_addba todo[K618_EARLY_ADDBA_KEEP];\n"
-     "\tint i, n = 0;\n"
-     "\n"
-     "\tspin_lock_bh(&k618_early_addba_lock);\n"
-     "\tfor (i = 0; i < K618_EARLY_ADDBA_KEEP; i++) {\n"
-     "\t\tstruct k618_early_addba *e = &k618_early_addbas[i];\n"
-     "\n"
-     "\t\tif (e->soc != soc ||\n"
-     "\t\t\t(peer_id != HTT_INVALID_PEER && e->peer_id != peer_id))\n"
-     "\t\t\tcontinue;\n"
-     "\t\tif (apply)\n"
-     "\t\t\ttodo[n++] = *e;\n"
-     "\t\te->soc = NULL;\n"
-     "\t}\n"
-     "\tspin_unlock_bh(&k618_early_addba_lock);\n"
-     "\n"
-     "\tfor (i = 0; i < n; i++) {\n"
-     "\t\tdp_err(\"k618: replaying the early RX ADDBA: peer_id %u tid %u win %u\",\n"
-     "\t\t\t   todo[i].peer_id, todo[i].tid, todo[i].win_sz);\n"
-     "\t\tlocal_bh_disable();\n"
-     "\t\tdp_htt_rx_addba_handler(soc, todo[i].peer_id, todo[i].tid,\n"
-     "\t\t\t\t\t\t\t\ttodo[i].win_sz);\n"
-     "\t\tlocal_bh_enable();\n"
-     "\t}\n"
-     "}\n"),
-    ("wlan/qca-wifi-host-cmn/wmi/src/wmi_unified.c",
-     "\t} else if (exec_ctx == WMI_RX_SERIALIZER_CTX) {\n"
-     "\t\twmi_process_fw_event_sched_thread_ctx(wmi_handle, evt_buf);\n",
-     "\t} else if (exec_ctx == WMI_RX_SERIALIZER_CTX) {\n"
-     "\t\t/* k618: Wi-Fi 1 -- when the roam sync reaches the host, for the early peer maps */\n"
-     "\t\tif (id == wmi_handle->wmi_events[wmi_roam_synch_event_id])\n"
-     "\t\t\twmi_err(\"k618: WMI roam sync event in, to the scheduler thread\");\n"
-     "\t\twmi_process_fw_event_sched_thread_ctx(wmi_handle, evt_buf);\n"),
-    ("wlan/qcacld-3.0/components/target_if/connection_mgr/src/target_if_cm_roam_event.c",
-     "\ttarget_if_prevent_pm_during_roam_sync(psoc);\n"
-     "\n"
-     "\tqdf_status = wmi_extract_roam_sync_event(wmi_handle, event,\n",
-     "\ttarget_if_prevent_pm_during_roam_sync(psoc);\n"
-     "\ttarget_if_err(\"k618: roam sync event: the scheduler thread starts on it\");\t/* k618: Wi-Fi 1 */\n"
-     "\n"
-     "\tqdf_status = wmi_extract_roam_sync_event(wmi_handle, event,\n"),
+    # WCN7850 firmware 1.0.0.2.58.5 omits HTT_T2H_MSG_TYPE_PEER_MAP_V3 (0x2b) from its LFR3 roam
+    # handoff HTT interceptor (wlan_roam_htt.c). Advertising 0x32 lets PEER_MAP_V3 bypass roam
+    # buffering -- arriving early on awake roams and getting dropped during s2idle/WoW silent
+    # roams. Keep the stock 5.15 default (0x00) from wma_set_peer_map_unmap_v2_config().
+    ("wlan/qcacld-3.0/components/dp/core/inc/wlan_dp_main.h",
+     "\t/* 0x32 -> host supports HTT peer map v3 format and peer unmap v2 format. */\n"
+     "\t*version = 0x32;\n",
+     "\t/*\n"
+     "\t * k618: WCN7850 firmware 1.0.0.2.58.5 omits HTT_T2H_MSG_TYPE_PEER_MAP_V3 (0x2b)\n"
+     "\t * from its LFR3 roam handoff HTT interceptor (wlan_roam_htt.c). Keep the stock\n"
+     "\t * 5.15 default (0x00) instead of advertising 0x32.\n"
+     "\t */\n"),
 ]
 
 
@@ -5849,17 +5442,61 @@ EDITS += [
 
 
 CNSS_NAMES = """
-/* k618: the 13 Pro's own board and regulatory files, as its 5.15 cnss2 (Xiaomi's: it picks them
- * with hwid's get_hw_version_platform()) asks for them -- kiwi/bd_m2.elf and kiwi/regdb_xiaomi.bin
- * (5.15 dmesg). firmware_mnt also carries Qualcomm's reference bdwlan.elf / regdb.bin, which differ
- * (sha256). A global unit would boot with cnss2.bdf_name=bd_m2gl.elf.
+#include <linux/of.h>
+
+/*
+ * k618: Xiaomi SM8550 board and regulatory files, matching stock 5.15 cnss2's
+ * cnss_wlfw_bdf_dnld_send_sync() table via /chosen bootargs (hwid.project= and
+ * hwid.hwid_value=, country = hwid_value >> 20) so cnss2 needs no load-order
+ * dependency on hwid.ko. An explicit cnss2.bdf_name= parameter overrides this.
  */
-static char *k618_bdf_name = "bd_m2.elf";
+static char *k618_bdf_name = "";
 module_param_named(bdf_name, k618_bdf_name, charp, 0644);
-MODULE_PARM_DESC(bdf_name, "k618: board data file in the chip's firmware directory");
+MODULE_PARM_DESC(bdf_name, "k618: override board data file in the chip's firmware directory");
 static char *k618_regdb_name = "regdb_xiaomi.bin";
 module_param_named(regdb_name, k618_regdb_name, charp, 0644);
 MODULE_PARM_DESC(regdb_name, "k618: regulatory database file in the chip's firmware directory");
+
+static const char *k618_select_bdf_name(void)
+{
+	struct device_node *ch;
+	const char *args = NULL, *p;
+	u32 project = 0, hwid_val = 0, country;
+
+	if (k618_bdf_name && k618_bdf_name[0])
+		return k618_bdf_name;
+
+	ch = of_find_node_by_path("/chosen");
+	if (ch && !of_property_read_string(ch, "bootargs", &args) && args) {
+		p = strstr(args, "hwid.project=");
+		if (p)
+			project = simple_strtoul(p + strlen("hwid.project="), NULL, 0);
+		p = strstr(args, "hwid.hwid_value=");
+		if (p)
+			hwid_val = simple_strtoul(p + strlen("hwid.hwid_value="), NULL, 0);
+	}
+	of_node_put(ch);
+
+	country = hwid_val >> 20;
+	switch (project) {
+	case 1: /* nuwa (Xiaomi 13 Pro) */
+		return country == 1 ? "bd_m2gl.elf" : "bd_m2.elf";
+	case 2: /* fuxi (Xiaomi 13) */
+		return country == 1 ? "bd_m3gl.elf" : "bd_m3.elf";
+	case 4:
+		return country == 1 ? "bd_m11gl.elf" : "bd_m11.elf";
+	case 5: /* ishtar (Xiaomi 13 Ultra) */
+		return country == 1 ? "bd_m1gl.elf" : "bd_m1.elf";
+	case 6:
+		return country == 1 ? "bd_m18gl.elf" : "bd_m18.elf";
+	case 7:
+		return country ? "bd_n11gl.elf" : "bd_n11.elf";
+	case 8:
+		return country ? "bd_n81agl.elf" : "bd_n81a.elf";
+	default:
+		return "bd_m2.elf";
+	}
+}
 """
 
 EDITS += [
@@ -5902,7 +5539,8 @@ EDITS += [
      "\t\t\t\t\t ELF_BDF_FILE_NAME);\n",
      "#ifndef OPLUS_FEATURE_WIFI_BDF\n"
      "\t\t\t/* k618: board id 0xff on this phone: Xiaomi's per-project name */\n"
-     "\t\t\tsnprintf(filename_tmp, filename_len, \"%s\", k618_bdf_name);\n"),
+     "\t\t\tsnprintf(filename_tmp, filename_len, \"%s\",\n"
+     "\t\t\t\t k618_select_bdf_name());\n"),
     ("wlan/platform/cnss2/qmi.c",
      "\t\tsnprintf(filename_tmp, filename_len, REGDB_FILE_NAME);\n",
      "\t\tsnprintf(filename_tmp, filename_len, \"%s\", k618_regdb_name);\n"),

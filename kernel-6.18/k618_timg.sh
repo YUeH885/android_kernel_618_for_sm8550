@@ -64,7 +64,7 @@ PO="${PO:+$PO;}k618_panicsig $PS"
 
 
 DEFAULT_LOG_BUF=$([ "${DEBUG_LOG:-0}" = 1 ] && echo 16M || echo 2M)
-CL="${CMDLINE:-log_buf_len=$DEFAULT_LOG_BUF sysctl.kernel.panic_on_oops=0 printk.devkmsg=on sysctl.kernel.printk=1 panic=5}"
+CL="${CMDLINE:-log_buf_len=$DEFAULT_LOG_BUF sysctl.kernel.printk=1 panic=5}"
 [ "${ICE:-1}" = 0 ] && CL="$CL qcom_ice.k618_ufs_ice=0"
 
 

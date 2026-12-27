@@ -38,8 +38,6 @@ rm -f $SPLITIMG/ramdisk.cpio*;
 
 k618_cmdline="
 log_buf_len=2M
-sysctl.kernel.panic_on_oops=0
-printk.devkmsg=on
 sysctl.kernel.printk=1
 panic=5
 msm_drm.k618_cont_splash=1

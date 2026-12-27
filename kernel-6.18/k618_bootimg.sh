@@ -130,13 +130,13 @@ done
 if [ -f "$T/mods/lib/modules/$REL/kernel/plat_common.ko" ]; then
 	python3 -I "$K618_DIR/k618_patch_plat_common.py" "$T/mods/lib/modules/$REL/kernel/plat_common.ko" || exit 1
 fi
-depmod -b $T/mods -F $O/System.map -e $REL 2> $OUT/depmod.err
+depmod -b $T/mods -F $O/System.map -e $REL 2> $OUT/depmod.err || { cat $OUT/depmod.err; exit 1; }
 grep -v "could not open modules.\(builtin\|order\)" $OUT/depmod.err | head -20
 M=$T/mods/lib/modules/$REL
-cp $M/kernel/*.ko $T/rd/lib/modules/
-sed -e 's|kernel/|/lib/modules/|g' $M/modules.dep > $T/rd/lib/modules/modules.dep
-cp $M/modules.alias $M/modules.softdep $T/rd/lib/modules/
-cp $STOCK/modules.blocklist $T/rd/lib/modules/
+cp $M/kernel/*.ko $T/rd/lib/modules/ || exit 1
+sed -e 's|kernel/|/lib/modules/|g' $M/modules.dep > $T/rd/lib/modules/modules.dep || exit 1
+cp $M/modules.alias $M/modules.softdep $T/rd/lib/modules/ || exit 1
+cp $STOCK/modules.blocklist $T/rd/lib/modules/ || exit 1
 python3 -I - $STOCK/modules.load $T/rd/lib/modules $OUT "${MARKS:-0}" "${MARKS_AT:-}" "${SKIP:-}" "${FIRST:-}" "${OPTS:-}" "${LAST:-}" "${STAGE2:-}" "${BATCH:-}" "${BATCH_ONLY:-}" "${RENAME-ucsi_glink=ucsi_qti_glink qca_cld3_kiwi_v2=kiwi_v2}" <<'PY' || exit 1
 import os, sys
 stock, rd, out, marks, marks_at = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]

@@ -25,9 +25,9 @@ start=$(date +%s)
 # Idempotent, and re-applied after a k618_setup.sh sync.
 KG=$W/common/init/Kconfig.gki
 if ! grep -q 'select DRM_DISPLAY_HELPER' $KG; then
-	sed -i 's/^\tselect DRM_CLIENT if (DRM)$/\tselect DRM_CLIENT if (DRM)\n\tselect DRM_DISPLAY_HELPER if (DRM)\n\tselect DRM_DISPLAY_DP_HELPER if (DRM)\n\tselect DRM_DISPLAY_HDCP_HELPER if (DRM)\n\tselect DRM_DISPLAY_HDMI_HELPER if (DRM)\n\tselect DRM_BRIDGE_CONNECTOR if (DRM)/' $KG
+	sed -i 's/^\tselect DRM_CLIENT if (DRM)$/\tselect DRM_CLIENT if (DRM)\n\tselect DRM_DISPLAY_HELPER if (DRM)\n\tselect DRM_DISPLAY_DP_HELPER if (DRM)\n\tselect DRM_DISPLAY_HDCP_HELPER if (DRM)\n\tselect DRM_DISPLAY_HDMI_HELPER if (DRM)/' $KG
 	grep -q 'select DRM_DISPLAY_HELPER' $KG \
-		&& echo "k618_gki: the five display helpers added to GKI_HIDDEN_DRM_CONFIGS" \
+		&& echo "k618_gki: the four display helpers added to GKI_HIDDEN_DRM_CONFIGS" \
 		|| { echo "k618_gki: could not add the display helpers to $KG"; exit 1; }
 fi
 
@@ -63,11 +63,11 @@ fi
 
 
 IO=$W/common/drivers/iommu/iommu.c
-if ! grep -q 'k618: the handler of a domain' $IO; then
-	perl -0pi -e 's#\tif \(WARN_ON\(!domain \|\| domain->cookie_type != IOMMU_COOKIE_NONE\)\)\n\t\treturn;\n\n\tdomain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;#\tif (WARN_ON(!domain))\n\t\treturn;\n\n\t/*\n\t * k618: the handler of a domain that already carries a cookie (the DMA API\x27s, for every\n\t * vendor driver that asks for its device\x27s domain) goes into the Android vendor data;\n\t * report_iommu_fault() looks there too (kernel-6.18/k618_gki.sh)\n\t */\n\tif (domain->cookie_type != IOMMU_COOKIE_NONE) {\n\t\tdomain->android_vendor_data1[0] = (u64)(uintptr_t)handler;\n\t\tdomain->android_vendor_data1[1] = (u64)(uintptr_t)token;\n\t\treturn;\n\t}\n\n\tdomain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;#' $IO
+if ! grep -q 'k618: the handler of a domain (v2)' $IO; then
+	perl -0pi -e 's#\tif \(WARN_ON\(!domain \|\| domain->cookie_type != IOMMU_COOKIE_NONE\)\)\n\t\treturn;\n\n\tdomain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;#\tif (WARN_ON(!domain))\n\t\treturn;\n\n\t/*\n\t * k618: the handler of a domain (v2): a domain that already carries a non-fault-handler\n\t * cookie (the DMA API\x27s) stores its handler/token in android_vendor_data1 with barrier\n\t * ordering; fault-handler domains update domain->handler directly so clearing works.\n\t */\n\tif (domain->cookie_type != IOMMU_COOKIE_NONE &&\n\t    domain->cookie_type != IOMMU_COOKIE_FAULT_HANDLER) {\n\t\tWRITE_ONCE(domain->android_vendor_data1[1], (u64)(uintptr_t)token);\n\t\tsmp_wmb();\n\t\tWRITE_ONCE(domain->android_vendor_data1[0], (u64)(uintptr_t)handler);\n\t\treturn;\n\t}\n\n\tdomain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;#' $IO
 	perl -0pi -e 's#(static void iommu_domain_init\(struct iommu_domain \*domain, unsigned int type,\n\t\t\t      const struct iommu_ops \*ops\)\n\{\n)#$1\tandroid_init_vendor_data(domain, 1);\t/* k618: no stale fault handler in a new domain */\n#' $IO
-	perl -0pi -e 's#\tif \(domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&\n\t    domain->handler\)\n\t\tret = domain->handler\(domain, dev, iova, flags,\n\t\t\t\t\t\tdomain->handler_token\);\n#\tif (domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&\n\t    domain->handler)\n\t\tret = domain->handler(domain, dev, iova, flags,\n\t\t\t\t\t\tdomain->handler_token);\n\telse if (domain->android_vendor_data1[0])\t/* k618, see iommu_set_fault_handler() */\n\t\tret = ((iommu_fault_handler_t)(uintptr_t)domain->android_vendor_data1[0])(\n\t\t\tdomain, dev, iova, flags,\n\t\t\t(void *)(uintptr_t)domain->android_vendor_data1[1]);\n#' $IO
-	grep -q 'k618: the handler of a domain' $IO && grep -q 'k618, see iommu_set_fault_handler' $IO \
+	perl -0pi -e 's#\tif \(domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&\n\t    domain->handler\)\n\t\tret = domain->handler\(domain, dev, iova, flags,\n\t\t\t\t\t\tdomain->handler_token\);\n#\tif (domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&\n\t    domain->handler) {\n\t\tret = domain->handler(domain, dev, iova, flags,\n\t\t\t\t\t\tdomain->handler_token);\n\t} else {\n\t\tu64 k618_h = READ_ONCE(domain->android_vendor_data1[0]);\t/* k618, see iommu_set_fault_handler() */\n\t\tif (k618_h) {\n\t\t\tsmp_rmb();\n\t\t\tret = ((iommu_fault_handler_t)(uintptr_t)k618_h)(\n\t\t\t\tdomain, dev, iova, flags,\n\t\t\t\t(void *)(uintptr_t)READ_ONCE(domain->android_vendor_data1[1]));\n\t\t}\n\t}\n#' $IO
+	grep -q 'k618: the handler of a domain (v2)' $IO && grep -q 'k618, see iommu_set_fault_handler' $IO \
 		&& grep -q 'k618: no stale fault handler' $IO \
 		&& echo "k618_gki: a vendor SMMU fault handler is kept in the domain's vendor data" \
 		|| { echo "k618_gki: could not edit $IO"; exit 1; }
@@ -87,17 +87,19 @@ if [ "$(git -C $KSU rev-parse HEAD 2>/dev/null)" != "$KSU_REF" ] || [ ! -f $KSU/
 	git -C $KSU checkout -q -f $KSU_REF
 	echo "k618_gki: official KernelSU $(git -C $KSU rev-parse --short HEAD)"
 fi
-# /dev/iorap_dev as the 18 Pro Max has it: its own odm ueventd.rc says "0666 system system". This
-# phone's odm, which the ROM keeps, has no such line, so ueventd leaves the node to root 0600 and the
-# ROM's iorapd (user system) exits on EACCES every few seconds -- and init, counting it as a component
-# that keeps crashing, runs flags_health_check, which clears the device_config flags.
-# The node's type (lb_device) is already the ROM's own. Owner and mode only, as two lines of
-# KernelSU's init.rc text ahead of ksud: init runs them at post-fs-data, before iorapd starts.
+# /dev/iorap_dev: this phone's odm ueventd.rc lacks the rule that madrid's odm has, so ueventd leaves
+# it root 0600 and iorapd (user system) crashes in a loop on EACCES (triggering flags_health_check).
+# The node's SELinux type (lb_device) is already set by the ROM; restrict mode to 0660 system:system
+# in KernelSU's post-fs-data init.rc snippet before iorapd starts.
 KI=$KSU/kernel/runtime/ksud_integration.c
-if ! grep -q 'k618: iorap_dev' $KI; then
-	perl -0pi -e 's#(    "on post-fs-data\\n"\n    "    start logd\\n"\n)#$1    // k618: iorap_dev as the 18 Pro Max odm ueventd.rc has it (kernel-6.18/k618_gki.sh)\n    "    chown system system /dev/iorap_dev\\n"\n    "    chmod 0666 /dev/iorap_dev\\n"\n#' $KI
-	grep -q 'k618: iorap_dev' $KI && grep -q '"    chmod 0666 /dev/iorap_dev\\n"' $KI \
-		&& echo "k618_gki: /dev/iorap_dev's owner and mode in KernelSU's init.rc lines" \
+if ! grep -q '"    chmod 0660 /dev/iorap_dev\\n"' $KI; then
+	if grep -q 'k618: iorap_dev' $KI; then
+		perl -0pi -e 's#"    chmod 0666 /dev/iorap_dev\\n"#"    chmod 0660 /dev/iorap_dev\\n"#' $KI
+	else
+		perl -0pi -e 's#(    "on post-fs-data\\n"\n    "    start logd\\n"\n)#$1    // k618: iorap_dev owner/mode for iorapd (system) without world-rw (kernel-6.18/k618_gki.sh)\n    "    chown system system /dev/iorap_dev\\n"\n    "    chmod 0660 /dev/iorap_dev\\n"\n#' $KI
+	fi
+	grep -q 'k618: iorap_dev' $KI && grep -q '"    chmod 0660 /dev/iorap_dev\\n"' $KI \
+		&& echo "k618_gki: /dev/iorap_dev's owner and mode (0660) in KernelSU's init.rc lines" \
 		|| { echo "k618_gki: could not edit $KI (iorap_dev)"; exit 1; }
 fi
 ln -sfn $KSU/kernel $W/common/drivers/kernelsu
@@ -138,15 +140,14 @@ $W/common/scripts/config --file $O/.config -d ZRAM -d ZSWAP -e MEMCOMP
 
 
 $W/common/scripts/config --file $O/.config --set-val LOG_BUF_SHIFT 17
-# gki_defconfig sets CONFIG_STATIC_USERMODEHELPER=y with an empty path, which makes every
-# call_usermodehelper() return 0 and run nothing (kernel/umh.c: the path is replaced by the empty
-# CONFIG_STATIC_USERMODEHELPER_PATH, and an empty path is "done, success"). The batch loader of the
-# test images (k618_load + /k618_umh) is a usermodehelper, and with this on it silently loaded
-# nothing at all -- 219 modules "loaded" in 31 ms. Off here, so the test images can load a module
-# in a process of its own; it changes nothing else (the kernel itself calls no helper on this boot).
-$W/common/scripts/config --file $O/.config -d STATIC_USERMODEHELPER
+# gki_defconfig sets CONFIG_STATIC_USERMODEHELPER=y with an empty path, making call_usermodehelper()
+# a silent no-op. Keep STATIC_USERMODEHELPER enabled and pin its path to /k618_umh so k618_load can
+# load second-stage modules in first-stage initramfs without permitting arbitrary usermode helpers.
+$W/common/scripts/config --file $O/.config -e STATIC_USERMODEHELPER --set-str STATIC_USERMODEHELPER_PATH "/k618_umh"
 $M olddefconfig >> $O/../gki-config.log 2>&1
-grep -q '^# CONFIG_STATIC_USERMODEHELPER is not set' $O/.config || echo "k618_gki: STATIC_USERMODEHELPER did not take"
+grep -q '^CONFIG_STATIC_USERMODEHELPER=y' $O/.config \
+	&& grep -q '^CONFIG_STATIC_USERMODEHELPER_PATH="/k618_umh"$' $O/.config \
+	|| { echo "k618_gki: STATIC_USERMODEHELPER_PATH did not take"; exit 1; }
 for c in $GKI_MODS; do grep -q "^CONFIG_$c=m" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
 grep -q '^CONFIG_KSU=y' $O/.config || echo "k618_gki: CONFIG_KSU did not take"
 grep -q '^CONFIG_MEMCOMP=y' $O/.config || { echo "k618_gki: CONFIG_MEMCOMP did not take"; exit 1; }

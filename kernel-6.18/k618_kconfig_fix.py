@@ -34,14 +34,15 @@ def drop_select(lines, by, target):
 
 
 def drop_depend(lines, sym_, on):
+    term = rf"!?\b{on}\b(?:\s*(?:!=|=)\s*[ymn])?(?!\s*[!=])"
     for sym, i in blocks(lines):
         if sym != sym_ or not re.match(rf"\s*depends\s+on\b.*\b{on}\b", lines[i]):
             continue
         old = lines[i]
-        new = re.sub(rf"\s*&&\s*{on}\b(?!\s*\|\|)", "", old)
+        new = re.sub(rf"\s*&&\s*{term}(?!\s*\|\|)", "", old, count=1)
         if new == old:
-            new = re.sub(rf"\b{on}\s*&&\s*", "", old)
-        if new == old and re.fullmatch(rf"\s*depends\s+on\s+{on}\s*", old):
+            new = re.sub(rf"(?<=\s){term}\s*&&\s*", "", old, count=1)
+        if new == old and re.fullmatch(rf"\s*depends\s+on\s+{term}\s*", old):
             new = "\t# k618: " + old.strip()
         if new == old:
             continue

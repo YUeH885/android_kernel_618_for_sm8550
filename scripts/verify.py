@@ -171,6 +171,8 @@ def main():
     config = (build / 'out-gki/.config').read_text()
     config_lines = config.splitlines()
     for option in ('CONFIG_KSU=y',
+                   'CONFIG_STATIC_USERMODEHELPER=y',
+                   'CONFIG_STATIC_USERMODEHELPER_PATH="/k618_umh"',
                    'CONFIG_MEMCOMP=y', 'CONFIG_ZSMALLOC=y',
                    '# CONFIG_ZRAM is not set', '# CONFIG_ZSWAP is not set',
                    'CONFIG_TCP_CONG_BBR=y', 'CONFIG_TCP_CONG_CUBIC=y',
@@ -184,6 +186,10 @@ def main():
         check(argument in cmdline_items, f'Missing boot argument {argument}')
     check('kernelsu.allow_shell=1' not in cmdline_items,
           'Unexpected debug argument kernelsu.allow_shell=1 in release cmdline')
+    check('sysctl.kernel.panic_on_oops=0' not in cmdline_items,
+          'Unexpected debug argument sysctl.kernel.panic_on_oops=0 in release cmdline')
+    check('printk.devkmsg=on' not in cmdline_items,
+          'Unexpected debug argument printk.devkmsg=on in release cmdline')
     check('initcall_blacklist=qcom_geni_serial_init' not in cmdline_items,
           'initcall_blacklist=qcom_geni_serial_init blocks GCC/NOC sync_state')
     source = build / 'ws/common'

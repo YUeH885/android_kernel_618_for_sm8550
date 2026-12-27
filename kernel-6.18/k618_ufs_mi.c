@@ -99,7 +99,9 @@ struct k618_cld {
 	int trigger;			/* 0/1, what the HAL asked for */
 	u32 interval_ms;		/* trigger_interval: the state poll period */
 	bool debug;
-	bool blocked;			/* runtime PM and clock gating held */
+	bool blocked;			/* runtime PM and clock gating currently held */
+	bool defrag_blocked;		/* held by active defrag trigger */
+	bool manual_blocked;		/* held by manual block_suspend sysfs */
 	bool ah8_off;			/* auto-hibern8 off for the defrag (SAMSUNG / SKhynix only) */
 	bool ah8_on;			/* auto_hibern8_enable */
 	u32 saved_ahit;
@@ -193,7 +195,7 @@ static void k618_mon_compl(void *data, struct ufs_hba *hba, struct ufshcd_lrb *l
 	dl = lat < 1000000 ? 0 : lat < 5000000 ? 1 : lat < 10000000 ? 2 : lat < 50000000 ? 3 : 4;
 
 	spin_lock_irqsave(&m->lock, flags);
-	if (now > m->win_start && now - m->win_start > m->window_ns) {
+	if (now > m->win_start && now - m->win_start > READ_ONCE(m->window_ns)) {
 		m->win_idx = (m->win_idx + 1) & 1;
 		m->win_start = now;
 		k618_mon_clear(&m->win[m->win_idx][0][0], K618_MON_RW * K618_MON_SIZES);
@@ -287,7 +289,8 @@ static ssize_t k618_mon_thr_store(struct k618_mon *m, int rw, const char *buf, s
 			pr_warn("ufs_monitor: only %d thresholds given, the rest set to 0\n", i);
 			break;
 		}
-		if (!*tok || kstrtoull(tok, 10, &v[i])) {
+		if (!*tok || kstrtoull(tok, 10, &v[i]) ||
+		    v[i] > div_u64(U64_MAX, NSEC_PER_USEC)) {
 			kfree(s);
 			return -EINVAL;
 		}
@@ -614,26 +617,45 @@ static int k618_cld_get_state(struct k618_cld *c, int *state)
 }
 
 /* the defrag keeps the device and its clocks up (stock ufscld_block_enter_suspend) */
-static void k618_cld_block(struct k618_cld *c)
+static int k618_cld_sync_block(struct k618_cld *c)
 {
 	struct ufs_hba *hba = k618_mi.hba;
+	bool want = c->defrag_blocked || c->manual_blocked;
 
-	if (c->blocked)
-		return;
-	c->blocked = true;
-	ufshcd_rpm_get_sync(hba);
-	ufshcd_hold(hba);
+	if (want == c->blocked)
+		return 0;
+	if (want) {
+		int rc = ufshcd_rpm_get_sync(hba);
+
+		if (rc < 0) {
+			pm_runtime_put_noidle(&hba->ufs_device_wlun->sdev_gendev);
+			return rc;
+		}
+		ufshcd_hold(hba);
+		c->blocked = true;
+	} else {
+		c->blocked = false;
+		ufshcd_release(hba);
+		ufshcd_rpm_put(hba);
+	}
+	return 0;
+}
+
+static int k618_cld_block(struct k618_cld *c)
+{
+	int rc;
+
+	c->defrag_blocked = true;
+	rc = k618_cld_sync_block(c);
+	if (rc < 0)
+		c->defrag_blocked = false;
+	return rc;
 }
 
 static void k618_cld_allow(struct k618_cld *c)
 {
-	struct ufs_hba *hba = k618_mi.hba;
-
-	if (!c->blocked)
-		return;
-	c->blocked = false;
-	ufshcd_release(hba);
-	ufshcd_rpm_put(hba);
+	c->defrag_blocked = false;
+	k618_cld_sync_block(c);
 }
 
 static void k618_cld_ah8(struct k618_cld *c, bool enable)
@@ -684,8 +706,9 @@ static void k618_cld_on(struct k618_cld *c)
 {
 	if (c->trigger)
 		return;
+	if (k618_cld_block(c) < 0)
+		return;
 	c->trigger = 1;
-	k618_cld_block(c);
 	if (c->ah8_off)
 		k618_cld_ah8(c, false);
 	c->start_ms = k618_boot_ms();
@@ -870,13 +893,16 @@ static ssize_t k618_cld_block_show(struct k618_cld *c, char *buf)
 static ssize_t k618_cld_block_store(struct k618_cld *c, const char *buf, size_t count)
 {
 	unsigned long long v;
+	int rc;
 
 	if (kstrtoull(buf, 0, &v) || v > 1)
 		return -EINVAL;
-	if (v)
-		k618_cld_block(c);
-	else
-		k618_cld_allow(c);
+	c->manual_blocked = !!v;
+	rc = k618_cld_sync_block(c);
+	if (rc < 0) {
+		c->manual_blocked = false;
+		return rc;
+	}
 	return count;
 }
 
@@ -1099,16 +1125,19 @@ static void k618_ufs_mi_remove(struct ufs_hba *hba)
 	if (c->present) {
 		mutex_lock(&c->sysfs_lock);
 		k618_cld_off(c);
+		c->manual_blocked = false;
+		k618_cld_sync_block(c);
 		mutex_unlock(&c->sysfs_lock);
 		cancel_delayed_work_sync(&c->work);
-		k618_cld_allow(c);
 		c->present = false;
 	}
+	memset(&c->kobj, 0, sizeof(c->kobj));
 	if (m->added) {
 		kobject_del(&m->kobj);
 		kobject_put(&m->kobj);
 		m->added = false;
 	}
+	memset(&m->kobj, 0, sizeof(m->kobj));
 	if (k618_mi.hooks) {
 		unregister_trace_android_vh_ufs_compl_command(k618_mon_compl, NULL);
 		unregister_trace_android_vh_ufs_send_command(k618_mon_send, NULL);

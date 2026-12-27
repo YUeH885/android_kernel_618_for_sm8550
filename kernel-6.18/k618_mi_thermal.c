@@ -119,33 +119,43 @@ struct k618_cpufreq_dev {
 
 static LIST_HEAD(k618_cpufreq_list);
 static DEFINE_MUTEX(k618_cpufreq_lock);
+static DEFINE_MUTEX(k618_str_lock);
+
+static void k618_cpufreq_init(void);
 
 /* stock cpu_limits_set_level (0x3a0): first level whose frequency is <= freq, then update the QoS */
 static void k618_cpu_set_limit(unsigned int cpu, unsigned int freq)
 {
 	struct k618_cpufreq_dev *cd;
 	unsigned int level;
+	bool retried = false;
 
-	guard(mutex)(&k618_cpufreq_lock);
-
-	list_for_each_entry(cd, &k618_cpufreq_list, node) {
-		if (cd->cpu != cpu)
-			continue;
-
-		for (level = 0; level <= cd->max_level; level++) {
-			if (cd->freq_table[level] > freq)
+again:
+	scoped_guard(mutex, &k618_cpufreq_lock) {
+		list_for_each_entry(cd, &k618_cpufreq_list, node) {
+			if (cd->cpu != cpu)
 				continue;
-			if (cd->cur_level != level) {
-				cd->cur_level = level;
-				freq_qos_update_request(&cd->qos_req,
-							cd->freq_table[level]);
+
+			for (level = 0; level <= cd->max_level; level++) {
+				if (cd->freq_table[level] > freq)
+					continue;
+				if (cd->cur_level != level) {
+					cd->cur_level = level;
+					freq_qos_update_request(&cd->qos_req,
+								cd->freq_table[level]);
+				}
+				return;
 			}
+			/* below the cluster's floor: stock leaves the limit as it is, and so do we */
+			pr_debug("cpu%u: %u kHz is under the lowest level (%u kHz), ignored\n",
+				 cpu, freq, cd->freq_table[cd->max_level]);
 			return;
 		}
-		/* below the cluster's floor: stock leaves the limit as it is, and so do we */
-		pr_debug("cpu%u: %u kHz is under the lowest level (%u kHz), ignored\n",
-			 cpu, freq, cd->freq_table[cd->max_level]);
-		return;
+	}
+	if (!retried) {
+		retried = true;
+		k618_cpufreq_init();
+		goto again;
 	}
 	pr_debug("cpu%u: no cpufreq policy of that number\n", cpu);
 }
@@ -316,12 +326,14 @@ static DEVICE_ATTR(name, mode, name##_show, name##_store)
 static ssize_t name##_show(struct device *dev,					\
 			   struct device_attribute *attr, char *buf)		\
 {										\
+	guard(mutex)(&k618_str_lock);						\
 	return sysfs_emit(buf, "%s", var);					\
 }										\
 static ssize_t name##_store(struct device *dev, struct device_attribute *attr,	\
 			    const char *buf, size_t count)			\
 {										\
-	strscpy(var, buf, sizeof(var));						\
+	scoped_guard(mutex, &k618_str_lock)					\
+		strscpy(var, buf, sizeof(var));					\
 	return count;								\
 }										\
 static DEVICE_ATTR(name, mode, name##_show, name##_store)
@@ -373,6 +385,7 @@ K618_STR_ATTR(ambient_sensor_temp, ambient_sensor_temp, 0664);
 /* (6) board_sensor_temp: store the string, and hand tenths of a degree to the charging driver */
 static ssize_t board_sensor_temp_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
+	guard(mutex)(&k618_str_lock);
 	return sysfs_emit(buf, "%s", board_sensor_temp);
 }
 
@@ -381,7 +394,8 @@ static ssize_t board_sensor_temp_store(struct device *dev, struct device_attribu
 {
 	int millicelsius, ret;
 
-	strscpy(board_sensor_temp, buf, sizeof(board_sensor_temp));
+	scoped_guard(mutex, &k618_str_lock)
+		strscpy(board_sensor_temp, buf, sizeof(board_sensor_temp));
 
 	if (charger_notify && !kstrtoint(buf, 10, &millicelsius)) {
 		/* tenths of a degree, as stock (0x51eb851f, asr #37 at 0xb98..0xbb0: / 100) */
@@ -737,6 +751,8 @@ static int __init k618_mi_thermal_init(void)
 	 * static and a second class_register("thermal") would collide -- and the class name has to be
 	 * "thermal" or the nodes get no SELinux label (see the header comment).
 	 */
+	if (cooling)
+		k618_clone_state = clone_levels;	/* stock sits at cur = max = 200 */
 	probe_cdev = thermal_cooling_device_register(cooling ? "brightness0-clone"
 							     : "k618-thermal-probe",
 						    NULL, &k618_clone_ops);
@@ -751,12 +767,10 @@ static int __init k618_mi_thermal_init(void)
 		thermal_cooling_device_unregister(probe_cdev);
 		return -ENODEV;
 	}
-	if (cooling) {
+	if (cooling)
 		k618_clone_cdev = probe_cdev;
-		k618_clone_state = clone_levels;	/* stock sits at cur = max = 200 */
-	} else {
+	else
 		thermal_cooling_device_unregister(probe_cdev);
-	}
 
 	k618_thermal_dev = device_create_with_groups(thermal_class, NULL, 0, NULL,
 						     k618_thermal_message_groups,

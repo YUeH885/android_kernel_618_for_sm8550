@@ -63,7 +63,11 @@ static char *read_all(const char *path, size_t *len)
 	if (IS_ERR(f))
 		return ERR_CAST(f);
 	isize = i_size_read(file_inode(f));
-	if (isize > 0 && isize < SZ_1M)
+	if (isize >= SZ_1M) {
+		filp_close(f, NULL);
+		return ERR_PTR(-EFBIG);
+	}
+	if (isize > 0)
 		cap = (size_t)isize + 1;
 	else
 		cap = SZ_64K;
@@ -160,8 +164,10 @@ static char *params_for(const char *name)
 					one[l - (n + 1)] = '\0';
 					add = out ? kasprintf(GFP_KERNEL, "%s %s", out, one) :
 						    kasprintf(GFP_KERNEL, "%s", one);
-					kfree(out);
-					out = add;
+					if (add) {
+						kfree(out);
+						out = add;
+					}
 				}
 			}
 			tok += l;

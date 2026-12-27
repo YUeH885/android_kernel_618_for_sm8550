@@ -63,11 +63,11 @@ fi
 
 
 IO=$W/common/drivers/iommu/iommu.c
-if ! grep -q 'k618: the handler of a domain (v2)' $IO; then
-	perl -0pi -e 's#\tif \(WARN_ON\(!domain \|\| domain->cookie_type != IOMMU_COOKIE_NONE\)\)\n\t\treturn;\n\n\tdomain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;#\tif (WARN_ON(!domain))\n\t\treturn;\n\n\t/*\n\t * k618: the handler of a domain (v2): a domain that already carries a non-fault-handler\n\t * cookie (the DMA API\x27s) stores its handler/token in android_vendor_data1 with barrier\n\t * ordering; fault-handler domains update domain->handler directly so clearing works.\n\t */\n\tif (domain->cookie_type != IOMMU_COOKIE_NONE &&\n\t    domain->cookie_type != IOMMU_COOKIE_FAULT_HANDLER) {\n\t\tWRITE_ONCE(domain->android_vendor_data1[1], (u64)(uintptr_t)token);\n\t\tsmp_wmb();\n\t\tWRITE_ONCE(domain->android_vendor_data1[0], (u64)(uintptr_t)handler);\n\t\treturn;\n\t}\n\n\tdomain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;#' $IO
+if ! grep -q 'k618: the handler of a domain (v3)' $IO; then
+	perl -0pi -e 's#\tif \(WARN_ON\(!domain \|\| domain->cookie_type != IOMMU_COOKIE_NONE\)\)\n\t\treturn;\n\n\tdomain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;#\tif (WARN_ON(!domain))\n\t\treturn;\n\n\t/*\n\t * k618: the handler of a domain (v3): a domain that already carries a non-fault-handler\n\t * cookie (the DMA API\x27s) stores its handler/token in android_vendor_data1 with barrier\n\t * ordering (publish token before handler; clear handler before token).\n\t */\n\tif (domain->cookie_type != IOMMU_COOKIE_NONE &&\n\t    domain->cookie_type != IOMMU_COOKIE_FAULT_HANDLER) {\n\t\tif (handler) {\n\t\t\tWRITE_ONCE(domain->android_vendor_data1[1], (u64)(uintptr_t)token);\n\t\t\tsmp_wmb();\n\t\t\tWRITE_ONCE(domain->android_vendor_data1[0], (u64)(uintptr_t)handler);\n\t\t} else {\n\t\t\tWRITE_ONCE(domain->android_vendor_data1[0], 0);\n\t\t\tsmp_wmb();\n\t\t\tWRITE_ONCE(domain->android_vendor_data1[1], 0);\n\t\t}\n\t\treturn;\n\t}\n\n\tdomain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;#' $IO
 	perl -0pi -e 's#(static void iommu_domain_init\(struct iommu_domain \*domain, unsigned int type,\n\t\t\t      const struct iommu_ops \*ops\)\n\{\n)#$1\tandroid_init_vendor_data(domain, 1);\t/* k618: no stale fault handler in a new domain */\n#' $IO
 	perl -0pi -e 's#\tif \(domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&\n\t    domain->handler\)\n\t\tret = domain->handler\(domain, dev, iova, flags,\n\t\t\t\t\t\tdomain->handler_token\);\n#\tif (domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&\n\t    domain->handler) {\n\t\tret = domain->handler(domain, dev, iova, flags,\n\t\t\t\t\t\tdomain->handler_token);\n\t} else {\n\t\tu64 k618_h = READ_ONCE(domain->android_vendor_data1[0]);\t/* k618, see iommu_set_fault_handler() */\n\t\tif (k618_h) {\n\t\t\tsmp_rmb();\n\t\t\tret = ((iommu_fault_handler_t)(uintptr_t)k618_h)(\n\t\t\t\tdomain, dev, iova, flags,\n\t\t\t\t(void *)(uintptr_t)READ_ONCE(domain->android_vendor_data1[1]));\n\t\t}\n\t}\n#' $IO
-	grep -q 'k618: the handler of a domain (v2)' $IO && grep -q 'k618, see iommu_set_fault_handler' $IO \
+	grep -q 'k618: the handler of a domain (v3)' $IO && grep -q 'k618, see iommu_set_fault_handler' $IO \
 		&& grep -q 'k618: no stale fault handler' $IO \
 		&& echo "k618_gki: a vendor SMMU fault handler is kept in the domain's vendor data" \
 		|| { echo "k618_gki: could not edit $IO"; exit 1; }
@@ -148,14 +148,23 @@ $M olddefconfig >> $O/../gki-config.log 2>&1
 grep -q '^CONFIG_STATIC_USERMODEHELPER=y' $O/.config \
 	&& grep -q '^CONFIG_STATIC_USERMODEHELPER_PATH="/k618_umh"$' $O/.config \
 	|| { echo "k618_gki: STATIC_USERMODEHELPER_PATH did not take"; exit 1; }
-for c in $GKI_MODS; do grep -q "^CONFIG_$c=m" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
-grep -q '^CONFIG_KSU=y' $O/.config || echo "k618_gki: CONFIG_KSU did not take"
+for c in $GKI_MODS; do
+	if ! grep -q "^CONFIG_$c=m" $O/.config; then
+		if [ "$c" = "STM_PROTO_BASIC" ]; then
+			echo "k618_gki: optional CONFIG_$c did not take"
+		else
+			echo "k618_gki: required CONFIG_$c did not take"
+			exit 1
+		fi
+	fi
+done
+grep -q '^CONFIG_KSU=y' $O/.config || { echo "k618_gki: CONFIG_KSU did not take"; exit 1; }
 grep -q '^CONFIG_MEMCOMP=y' $O/.config || { echo "k618_gki: CONFIG_MEMCOMP did not take"; exit 1; }
 grep -q '^CONFIG_ZSMALLOC=y' $O/.config || { echo "k618_gki: CONFIG_ZSMALLOC did not take"; exit 1; }
 grep -q '^# CONFIG_ZRAM is not set' $O/.config || { echo "k618_gki: CONFIG_ZRAM still enabled"; exit 1; }
 grep -q '^# CONFIG_ZSWAP is not set' $O/.config || { echo "k618_gki: CONFIG_ZSWAP still enabled"; exit 1; }
 grep -E '^CONFIG_DRM_DISPLAY_(HELPER|DP_HELPER)=' $O/.config | tr '\n' ' '; echo
-$M rustavailable > $O/../gki-rust.log 2>&1 || { echo "rust not available:"; tail -5 $O/../gki-rust.log; }
+$M rustavailable > $O/../gki-rust.log 2>&1 || { echo "rust not available:"; tail -5 $O/../gki-rust.log; exit 1; }
 grep -E '^CONFIG_(RUST|GENDWARFKSYMS|MODVERSIONS|LTO_NONE|LTO_CLANG_THIN)=' $O/.config | tr '\n' ' '; echo
 # Install UAPI headers into $O/usr/include before building Image so official KernelSU v3.3.2
 # enables its preinit runner instead of falling back to KSU_NO_PREINIT.

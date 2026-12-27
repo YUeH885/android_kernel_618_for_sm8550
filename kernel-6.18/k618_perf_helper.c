@@ -66,16 +66,16 @@ struct ph_ring {
 	struct ph_rec *rec;
 	unsigned int head;	/* next slot to write */
 	unsigned int count;	/* valid lines, at most PH_REC_NUM */
-	spinlock_t lock;
+	struct mutex lock;
 };
 
 static struct ph_rec mimdlog_rec[PH_REC_NUM];
 static struct ph_rec perflock_rec[PH_REC_NUM];
 static struct ph_ring mimdlog_ring = {
-	.rec = mimdlog_rec, .lock = __SPIN_LOCK_UNLOCKED(mimdlog_ring.lock),
+	.rec = mimdlog_rec, .lock = __MUTEX_INITIALIZER(mimdlog_ring.lock),
 };
 static struct ph_ring perflock_ring = {
-	.rec = perflock_rec, .lock = __SPIN_LOCK_UNLOCKED(perflock_ring.lock),
+	.rec = perflock_rec, .lock = __MUTEX_INITIALIZER(perflock_ring.lock),
 };
 
 static unsigned int ph_ring_add(struct ph_ring *r, const char *msg)
@@ -85,7 +85,7 @@ static unsigned int ph_ring_add(struct ph_ring *r, const char *msg)
 	unsigned int count;
 
 	ktime_get_real_ts64(&ts);
-	spin_lock(&r->lock);
+	mutex_lock(&r->lock);
 	e = &r->rec[r->head];
 	e->ts = ts;
 	strscpy(e->msg, msg, sizeof(e->msg));
@@ -93,7 +93,7 @@ static unsigned int ph_ring_add(struct ph_ring *r, const char *msg)
 	if (r->count < PH_REC_NUM)
 		r->count++;
 	count = r->count;
-	spin_unlock(&r->lock);
+	mutex_unlock(&r->lock);
 	return count;
 }
 
@@ -113,33 +113,62 @@ static ssize_t ph_ring_write(struct ph_ring *r, const char __user *ubuf, size_t 
 	return count;
 }
 
-static int ph_ring_show(struct seq_file *m, struct ph_ring *r)
+static void *ph_ring_seq_start(struct seq_file *m, loff_t *pos)
 {
-	unsigned int i, idx;
+	struct ph_ring *r = m->private;
+
+	mutex_lock(&r->lock);
+	if (*pos < 0 || *pos >= r->count)
+		return NULL;
+	return (void *)(uintptr_t)(*pos + 1);
+}
+
+static void *ph_ring_seq_next(struct seq_file *m, void *v, loff_t *pos)
+{
+	struct ph_ring *r = m->private;
+
+	(*pos)++;
+	if (*pos >= r->count)
+		return NULL;
+	return (void *)(uintptr_t)(*pos + 1);
+}
+
+static void ph_ring_seq_stop(struct seq_file *m, void *v)
+{
+	struct ph_ring *r = m->private;
+
+	mutex_unlock(&r->lock);
+}
+
+static int ph_ring_seq_show(struct seq_file *m, void *v)
+{
+	struct ph_ring *r = m->private;
+	unsigned int i = (unsigned int)((uintptr_t)v - 1);
+	unsigned int idx = (r->head + PH_REC_NUM - r->count + i) % PH_REC_NUM;
+	struct ph_rec *e = &r->rec[idx];
 	struct rtc_time tm;
 
-	spin_lock(&r->lock);
-	idx = (r->head + PH_REC_NUM - r->count) % PH_REC_NUM;
-	for (i = 0; i < r->count; i++, idx = (idx + 1) % PH_REC_NUM) {
-		struct ph_rec *e = &r->rec[idx];
-
-		rtc_time64_to_tm(e->ts.tv_sec, &tm);
-		seq_printf(m, "%d-%02d-%02d %02d:%02d:%02d UTC { %s }\n",
-			   tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-			   tm.tm_hour, tm.tm_min, tm.tm_sec, e->msg);
-	}
-	spin_unlock(&r->lock);
+	rtc_time64_to_tm(e->ts.tv_sec, &tm);
+	seq_printf(m, "%d-%02d-%02d %02d:%02d:%02d UTC { %s }\n",
+		   tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+		   tm.tm_hour, tm.tm_min, tm.tm_sec, e->msg);
 	return 0;
 }
 
-static int mimdlog_show(struct seq_file *m, void *v)
-{
-	return ph_ring_show(m, &mimdlog_ring);
-}
+static const struct seq_operations ph_ring_seq_ops = {
+	.start	= ph_ring_seq_start,
+	.next	= ph_ring_seq_next,
+	.stop	= ph_ring_seq_stop,
+	.show	= ph_ring_seq_show,
+};
 
 static int mimdlog_open(struct inode *inode, struct file *file)
 {
-	return single_open(file, mimdlog_show, NULL);
+	int ret = seq_open(file, &ph_ring_seq_ops);
+
+	if (!ret)
+		((struct seq_file *)file->private_data)->private = &mimdlog_ring;
+	return ret;
 }
 
 static ssize_t mimdlog_write(struct file *file, const char __user *ubuf, size_t count,
@@ -153,17 +182,16 @@ static const struct proc_ops mimdlog_ops = {
 	.proc_read	= seq_read,
 	.proc_write	= mimdlog_write,
 	.proc_lseek	= seq_lseek,
-	.proc_release	= single_release,
+	.proc_release	= seq_release,
 };
-
-static int perflock_records_show(struct seq_file *m, void *v)
-{
-	return ph_ring_show(m, &perflock_ring);
-}
 
 static int perflock_records_open(struct inode *inode, struct file *file)
 {
-	return single_open(file, perflock_records_show, NULL);
+	int ret = seq_open(file, &ph_ring_seq_ops);
+
+	if (!ret)
+		((struct seq_file *)file->private_data)->private = &perflock_ring;
+	return ret;
 }
 
 static ssize_t perflock_records_write(struct file *file, const char __user *ubuf, size_t count,
@@ -177,7 +205,7 @@ static const struct proc_ops perflock_records_ops = {
 	.proc_read	= seq_read,
 	.proc_write	= perflock_records_write,
 	.proc_lseek	= seq_lseek,
-	.proc_release	= single_release,
+	.proc_release	= seq_release,
 };
 
 /* ---------------------------------------------------------------------------------------------
@@ -296,12 +324,23 @@ static pid_t ph_kswapd_pid(void)
 	return pid;
 }
 
+static pid_t ph_kcompactd_pid(void)
+{
+	struct task_struct *t;
+	pid_t pid = 0;
+
+	rcu_read_lock();
+	t = READ_ONCE(NODE_DATA(0)->kcompactd);
+	if (t)
+		pid = task_pid_nr(t);
+	rcu_read_unlock();
+	return pid;
+}
+
 static int kcompactd_pid_show(struct seq_file *m, void *v)
 {
-	struct task_struct *t = READ_ONCE(NODE_DATA(0)->kcompactd);
-
 	/* stock: "%d", no newline, 0 when there is none */
-	seq_printf(m, "%d", t ? task_pid_nr(t) : 0);
+	seq_printf(m, "%d", ph_kcompactd_pid());
 	return 0;
 }
 
@@ -502,7 +541,6 @@ static void __init ph_selftest(void)
 {
 	long long a = -1, b = -1, c = -1;
 	unsigned long reclaimed;
-	struct task_struct *kc;
 	unsigned int lines;
 	bool empty;
 	u64 t0;
@@ -523,9 +561,8 @@ static void __init ph_selftest(void)
 	lines = ph_ring_add(&mimdlog_ring, "perf_helper selftest");
 	pr_info("selftest: mimdlog holds %u line(s)\n", lines);
 
-	kc = READ_ONCE(NODE_DATA(0)->kcompactd);
 	pr_info("selftest: kswapd0 pid %d, kcompactd0 pid %d\n", ph_kswapd_pid(),
-		kc ? task_pid_nr(kc) : 0);
+		ph_kcompactd_pid());
 }
 
 static int __init perf_helper_init(void)

@@ -110,8 +110,22 @@ static int param_set_enable(const char *val, const struct kernel_param *kp)
 	return ret;
 }
 
+static int param_set_auto_game_only(const char *val, const struct kernel_param *kp)
+{
+	int ret = param_set_bool(val, kp);
+
+	if (!ret)
+		perfmgr_schedule_apply();
+	return ret;
+}
+
 static const struct kernel_param_ops enable_ops = {
 	.set = param_set_enable,
+	.get = param_get_bool,
+};
+
+static const struct kernel_param_ops auto_game_only_ops = {
+	.set = param_set_auto_game_only,
 	.get = param_get_bool,
 };
 
@@ -121,7 +135,7 @@ static const struct kernel_param_ops status_ops = {
 
 module_param_cb(perfmgr_enable, &enable_ops, &perfmgr_enable, 0664);
 module_param(fixed_target_fps, uint, 0664);
-module_param(auto_game_only, bool, 0664);
+module_param_cb(auto_game_only, &auto_game_only_ops, &auto_game_only, 0664);
 module_param(max_level_perf, uint, 0664);
 module_param(max_level_bal, uint, 0664);
 module_param(min_level, uint, 0664);
@@ -182,6 +196,7 @@ static u64 total_frames;
 static u64 step_ups;
 static u64 step_downs;
 
+static DEFINE_SPINLOCK(wq_lock);
 static struct workqueue_struct *perfmgr_wq;
 static struct work_struct apply_work;
 static struct delayed_work idle_work;
@@ -212,7 +227,8 @@ static enum feas_game_mode classify_sconfig(int sc)
 
 static int effective_max_level(enum feas_game_mode mode)
 {
-	unsigned int cap = (mode == FEAS_MODE_BAL) ? max_level_bal : max_level_perf;
+	unsigned int cap = (mode == FEAS_MODE_BAL) ?
+		READ_ONCE(max_level_bal) : READ_ONCE(max_level_perf);
 
 	if (cap >= NUM_LEVELS)
 		cap = NUM_LEVELS - 1;
@@ -221,16 +237,30 @@ static int effective_max_level(enum feas_game_mode mode)
 
 static int effective_min_level(int max_lvl)
 {
-	int low = (min_level >= NUM_LEVELS) ? NUM_LEVELS - 1 : (int)min_level;
+	unsigned int low_p = READ_ONCE(min_level);
+	int low = (low_p >= NUM_LEVELS) ? NUM_LEVELS - 1 : (int)low_p;
 
 	return min(low, max_lvl);
+}
+
+static int perfmgr_cluster_slot(unsigned int cpu)
+{
+	switch (cpu) {
+	case 0:
+		return 0;
+	case 3:
+		return 1;
+	case 7:
+		return 2;
+	default:
+		return -1;
+	}
 }
 
 static void perfmgr_init_clusters_locked(void)
 {
 	struct cpufreq_policy *policy;
-	int cpu, i, ret;
-	bool seen;
+	int cpu, slot, ret;
 
 	if (num_clusters == NUM_CLUSTERS)
 		return;
@@ -242,23 +272,17 @@ static void perfmgr_init_clusters_locked(void)
 		if (!policy)
 			continue;
 
-		seen = false;
-		for (i = 0; i < num_clusters; i++) {
-			if (clusters[i].cpu == policy->cpu) {
-				seen = true;
-				break;
-			}
-		}
-		if (seen) {
+		slot = perfmgr_cluster_slot(policy->cpu);
+		if (slot < 0 || clusters[slot].req_added) {
 			cpufreq_cpu_put(policy);
 			continue;
 		}
 
-		clusters[num_clusters].cpu = policy->cpu;
-		clusters[num_clusters].policy = policy;
-		clusters[num_clusters].applied_khz = FREQ_QOS_MAX_DEFAULT_VALUE;
+		clusters[slot].cpu = policy->cpu;
+		clusters[slot].policy = policy;
+		clusters[slot].applied_khz = FREQ_QOS_MAX_DEFAULT_VALUE;
 		ret = freq_qos_add_request(&policy->constraints,
-					   &clusters[num_clusters].max_req,
+					   &clusters[slot].max_req,
 					   FREQ_QOS_MAX,
 					   FREQ_QOS_MAX_DEFAULT_VALUE);
 		if (ret < 0) {
@@ -266,9 +290,9 @@ static void perfmgr_init_clusters_locked(void)
 			cpufreq_cpu_put(policy);
 			continue;
 		}
-		clusters[num_clusters].req_added = true;
+		clusters[slot].req_added = true;
 		pr_info("cluster %d -> cpu%u (%u..%u kHz)\n",
-			num_clusters, policy->cpu,
+			slot, policy->cpu,
 			policy->cpuinfo.min_freq, policy->cpuinfo.max_freq);
 		num_clusters++;
 	}
@@ -279,7 +303,7 @@ static void perfmgr_cleanup_clusters(void)
 	int i;
 
 	mutex_lock(&qos_lock);
-	for (i = 0; i < num_clusters; i++) {
+	for (i = 0; i < NUM_CLUSTERS; i++) {
 		if (clusters[i].req_added) {
 			freq_qos_remove_request(&clusters[i].max_req);
 			clusters[i].req_added = false;
@@ -304,12 +328,12 @@ static void perfmgr_apply_worker(struct work_struct *work)
 	perfmgr_init_clusters_locked();
 
 	spin_lock_irqsave(&feas_lock, flags);
-	want_clamp = perfmgr_enable && feas_clamping &&
-		     (!auto_game_only || game_mode != FEAS_MODE_NONE);
+	want_clamp = READ_ONCE(perfmgr_enable) && feas_clamping &&
+		     (!READ_ONCE(auto_game_only) || game_mode != FEAS_MODE_NONE);
 	lvl = clamp(cur_level, 0, NUM_LEVELS - 1);
 	spin_unlock_irqrestore(&feas_lock, flags);
 
-	for (i = 0; i < num_clusters; i++) {
+	for (i = 0; i < NUM_CLUSTERS; i++) {
 		if (!clusters[i].req_added)
 			continue;
 		target_khz = want_clamp ? (s32)sm8550_levels[lvl].freq_khz[i]
@@ -324,8 +348,12 @@ static void perfmgr_apply_worker(struct work_struct *work)
 
 static void perfmgr_schedule_apply(void)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&wq_lock, flags);
 	if (perfmgr_wq)
 		queue_work(perfmgr_wq, &apply_work);
+	spin_unlock_irqrestore(&wq_lock, flags);
 }
 
 static void reset_frame_history_locked(void)
@@ -643,8 +671,10 @@ static void perfmgr_on_frame(pid_t pid)
 		frames_since_down++;
 
 	budget_ns = div64_u64(NSEC_PER_SEC, cur_target_fps ? cur_target_fps : 60);
-	up_thresh = div64_u64(budget_ns * (100 + up_margin_pct), 100);
-	down_thresh = div64_u64(budget_ns * (100 + down_margin_pct), 100);
+	up_thresh = div64_u64(budget_ns * (100ULL + clamp_t(u32, READ_ONCE(up_margin_pct), 0, 200)),
+			      100);
+	down_thresh = div64_u64(budget_ns * (100ULL + clamp_t(u32, READ_ONCE(down_margin_pct), 0, 200)),
+				100);
 	heavy_thresh = div64_u64(budget_ns * 120, 100);
 	severe_avg_thresh = div64_u64(budget_ns * 125, 100);
 	new_lvl = clamp(cur_level, min_lvl, max_lvl);
@@ -689,8 +719,10 @@ static void perfmgr_on_frame(pid_t pid)
 	} else if (avg_dt_ns > up_thresh) {
 		good_streak = 0;
 	} else if (avg_dt_ns <= down_thresh && ewma_dt_ns <= up_thresh) {
+		u64 need_good = (u64)clamp_t(u32, READ_ONCE(down_frames), 8, 10000) * down_backoff;
+
 		good_streak++;
-		if (good_streak >= max(down_frames, 8U) * down_backoff) {
+		if (good_streak >= need_good) {
 			if (new_lvl > min_lvl) {
 				new_lvl--;
 				step_downs++;
@@ -713,11 +745,13 @@ static void perfmgr_on_frame(pid_t pid)
 out_unlock:
 	spin_unlock_irqrestore(&feas_lock, flags);
 
+	spin_lock_irqsave(&wq_lock, flags);
 	if (perfmgr_wq) {
 		if (need_apply)
 			queue_work(perfmgr_wq, &apply_work);
 		mod_delayed_work(perfmgr_wq, &idle_work, msecs_to_jiffies(IDLE_TIMEOUT_MS));
 	}
+	spin_unlock_irqrestore(&wq_lock, flags);
 }
 
 static int param_get_status(char *buf, const struct kernel_param *kp)
@@ -748,13 +782,14 @@ static int param_get_status(char *buf, const struct kernel_param *kp)
 	spin_unlock_irqrestore(&feas_lock, flags);
 
 	mutex_lock(&qos_lock);
-	for (i = 0; i < num_clusters && i < NUM_CLUSTERS; i++)
-		ckhz[i] = clusters[i].applied_khz;
+	for (i = 0; i < NUM_CLUSTERS; i++)
+		if (clusters[i].req_added)
+			ckhz[i] = clusters[i].applied_khz;
 	mutex_unlock(&qos_lock);
 
 	return sysfs_emit(buf,
 		"enable=%d sconfig=%d mode=%s clamping=%d pid=%d target_fps=%u level=%d/%d cap_khz=%d,%d,%d dt_us=%llu avg_us=%llu ewma_us=%llu frames=%llu ups=%llu downs=%llu\n",
-		perfmgr_enable ? 1 : 0, sc,
+		READ_ONCE(perfmgr_enable) ? 1 : 0, sc,
 		mode == FEAS_MODE_PERF ? "perf" :
 		(mode == FEAS_MODE_BAL ? "bal" : "none"),
 		clamping ? 1 : 0, pid, tfps, lvl, NUM_LEVELS - 1,
@@ -809,10 +844,18 @@ static int __init perfmgr_init(void)
 	perfmgr_init_clusters_locked();
 	mutex_unlock(&qos_lock);
 
-	sc = k618_thermal_get_sconfig();
-	cur_sconfig = sc;
-	game_mode = classify_sconfig(sc);
 	k618_thermal_register_sconfig_notifier(&perfmgr_sconfig_nb);
+	sc = k618_thermal_get_sconfig();
+	{
+		unsigned long flags;
+
+		spin_lock_irqsave(&feas_lock, flags);
+		if (cur_sconfig < 0) {
+			cur_sconfig = sc;
+			game_mode = classify_sconfig(sc);
+		}
+		spin_unlock_irqrestore(&feas_lock, flags);
+	}
 	k618_shim_set_frame_cb(perfmgr_on_frame);
 
 	pr_info("FEAS ready (migt hook, %d clusters, sconfig=%d)\n",
@@ -822,12 +865,19 @@ static int __init perfmgr_init(void)
 
 static void __exit perfmgr_exit(void)
 {
+	struct workqueue_struct *wq;
+	unsigned long flags;
+
 	k618_shim_set_frame_cb(NULL);
 	k618_thermal_unregister_sconfig_notifier(&perfmgr_sconfig_nb);
+	spin_lock_irqsave(&wq_lock, flags);
+	wq = perfmgr_wq;
+	perfmgr_wq = NULL;
+	spin_unlock_irqrestore(&wq_lock, flags);
 	cancel_delayed_work_sync(&idle_work);
 	cancel_work_sync(&apply_work);
-	destroy_workqueue(perfmgr_wq);
-	perfmgr_wq = NULL;
+	if (wq)
+		destroy_workqueue(wq);
 	perfmgr_cleanup_clusters();
 }
 

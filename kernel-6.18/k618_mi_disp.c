@@ -107,6 +107,7 @@
 
 #include <linux/backlight.h>
 #include <linux/cdev.h>
+#include <linux/compat.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/fs.h>
@@ -2970,17 +2971,26 @@ static void k618_fod_event(int disp_id, bool down, bool low_brightness)
 	u32 ui = K618_FOD_UI_NONE;
 
 	if (down) {
+		struct dsi_panel *p = READ_ONCE(b->panel);
+		u32 us = 0;
+
 		ui = K618_FOD_UI_READY;
 		if (low_brightness)
 			ui |= K618_FOD_LOW_BRIGHTNESS_CAP;
 		/* stock lets the HBM settle for mi,local-hbm-ui-ready-delay-num-frame frames first */
-		if (b->ui_ready_frames && b->panel && b->panel->cur_mode) {
-			u32 fps_now = b->panel->cur_mode->timing.refresh_rate;
-			u32 us = fps_now ? 1000000U / fps_now * b->ui_ready_frames : 0;
+		if (p) {
+			mutex_lock(&p->panel_lock);
+			if (b->ui_ready_frames && p->cur_mode) {
+				u32 fps_now = max_t(u32, p->cur_mode->timing.refresh_rate, 30U);
 
-			if (us)
-				usleep_range(us, us + 1000);
+				us = 1000000U / fps_now * b->ui_ready_frames;
+			}
+			mutex_unlock(&p->panel_lock);
 		}
+		if (us > 20000)
+			msleep(DIV_ROUND_UP(us, 1000));
+		else if (us)
+			usleep_range(us, us + 1000);
 	}
 	k618_notify_u32(disp_id, MI_DISP_EVENT_FOD, ui);
 }
@@ -2994,22 +3004,29 @@ static int k618_set_local_hbm(int disp_id, int mfp_code)
 {
 	struct k618_mi *mi = g_mi;
 	struct dsi_display *d;
-	bool aod, low;
-	int state, rc;
+	struct dsi_panel *p;
+	bool aod, low, disabled;
+	int state, prev_state, rc;
 
 	if (!mi || !disp_ok(disp_id))
 		return -EINVAL;
 	d = mi->disp[disp_id];
 	if (!d || !d->panel)
 		return -ENODEV;
+	p = d->panel;
+
+	mutex_lock(&p->panel_lock);
+	disabled = k618_bls[disp_id].parsed && !k618_bls[disp_id].lhbm_enabled;
+	aod = k618_in_doze(&k618_bls[disp_id]);
+	mutex_unlock(&p->panel_lock);
+
 	/* stock mi_disp_set_local_hbm() (0x17f8a8): nothing for a panel without mi,local-hbm-enabled */
-	if (k618_bls[disp_id].parsed && !k618_bls[disp_id].lhbm_enabled) {
+	if (disabled) {
 		pr_debug("disp%d: not a local-HBM panel, request %d dropped\n", disp_id, mfp_code);
 		return 0;
 	}
-	aod = k618_in_doze(&k618_bls[disp_id]);
 	/* the dim capture: the HAL set LOW_BRIGHTNESS_FOD and asks for 110 nit */
-	low = mi->feature_val[disp_id][DISP_FEATURE_LOW_BRIGHTNESS_FOD] &&
+	low = READ_ONCE(mi->feature_val[disp_id][DISP_FEATURE_LOW_BRIGHTNESS_FOD]) &&
 	      mfp_code == K618_MFP_WHITE_110;
 
 	switch (mfp_code) {
@@ -3031,13 +3048,16 @@ static int k618_set_local_hbm(int disp_id, int mfp_code)
 	default:
 		return -EINVAL;
 	}
-	mi->feature_val[disp_id][DISP_FEATURE_LOCAL_HBM] = state;
+	prev_state = READ_ONCE(mi->feature_val[disp_id][DISP_FEATURE_LOCAL_HBM]);
+	WRITE_ONCE(mi->feature_val[disp_id][DISP_FEATURE_LOCAL_HBM], state);
 
 	/* stock: finger up / auth stop say UP before the command, the lit states DOWN after it */
 	if (mfp_code <= K618_MFP_AUTH_STOP)
 		k618_fod_event(disp_id, false, false);
 	rc = k618_lhbm(d, state);
-	if (!rc && mfp_code >= K618_MFP_WHITE_1000)
+	if (rc)
+		WRITE_ONCE(mi->feature_val[disp_id][DISP_FEATURE_LOCAL_HBM], prev_state);
+	else if (mfp_code >= K618_MFP_WHITE_1000)
 		k618_fod_event(disp_id, true, low);
 	return rc;
 }
@@ -3320,18 +3340,24 @@ static void k618_read_build_id(struct k618_bl *b, struct dsi_panel *p)
 		return;
 	}
 	if (v[0] == 0x40 && !b->is_m1) {
+		int sub_rc;
+
 		v[0] = 0;
 		rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_PANEL_BUILD_ID_SUB_WRITE_1, false);
 		if (rc) {
 			pr_err("%s: build id sub-write-1: %d\n", p->name, rc);
 			return;
 		}
-		rc = k618_dt_read(p, "mi,mdss-dsi-panel-build-id-sub-read-command", v, len, true);
-		if (rc <= 0)
-			pr_err("%s: sub panel id read: %d\n", p->name, rc);
+		sub_rc = k618_dt_read(p, "mi,mdss-dsi-panel-build-id-sub-read-command", v, len, true);
+		if (sub_rc <= 0)
+			pr_err("%s: sub panel id read: %d\n", p->name, sub_rc);
 		rc = dsi_panel_tx_cmd_set(p, DSI_CMD_SET_MI_PANEL_BUILD_ID_SUB_WRITE_2, false);
 		if (rc) {
 			pr_err("%s: build id sub-write-2: %d\n", p->name, rc);
+			return;
+		}
+		if (sub_rc <= 0) {
+			b->bid_failed++;
 			return;
 		}
 	}
@@ -3507,31 +3533,46 @@ static const char *k618_panel_name(int id, char *buf, size_t len)
  * and the 13: A1h, 4 bytes; the 13 Ultra: A3h, 8 bytes; the 42 02 0b has no read command). Stock's
  * optional wp-read-offset command is in none of these DTs.
  */
+static DEFINE_MUTEX(k618_wp_lock);
+
 static int k618_wp(int id, char *out, size_t size)
 {
 	struct dsi_display *d = g_mi && disp_ok(id) ? g_mi->disp[id] : NULL;
 	char *s = id == MI_DISP_SECONDARY ? sec_oled_wp : oled_wp;
+	char tmp[sizeof(oled_wp)] = { 0 };
 	u32 len = 0, idx = 0, i;
 	size_t n = 0;
 	u8 buf[16];
 	int rc;
 
-	if (s[0])
-		return scnprintf(out, size, "%s\n", s);
-	if (!d || !d->panel || !d->panel->panel_of_node)
+	mutex_lock(&k618_wp_lock);
+	if (s[0]) {
+		rc = scnprintf(out, size, "%s\n", s);
+		mutex_unlock(&k618_wp_lock);
+		return rc;
+	}
+	if (!d || !d->panel || !d->panel->panel_of_node) {
+		mutex_unlock(&k618_wp_lock);
 		return -EINVAL;
+	}
 	of_property_read_u32(d->panel->panel_of_node, "mi,mdss-dsi-panel-wp-read-length", &len);
 	of_property_read_u32(d->panel->panel_of_node, "mi,mdss-dsi-panel-wp-read-index", &idx);
-	if (!len || len > sizeof(buf) || idx >= len)
+	if (!len || len > sizeof(buf) || idx >= len) {
+		mutex_unlock(&k618_wp_lock);
 		return -EINVAL;
+	}
 	rc = k618_dt_read(d->panel, "mi,mdss-dsi-panel-wp-read-command", buf, len, false);
 	if (rc <= 0) {
+		mutex_unlock(&k618_wp_lock);
 		pr_warn("disp%d: wp read: %d\n", id, rc);
 		return rc ? rc : -EIO;
 	}
-	for (i = idx; i < len && n + 3 <= sizeof(oled_wp); i++)
-		n += scnprintf(s + n, sizeof(oled_wp) - n, "%02x", buf[i]);
-	return scnprintf(out, size, "%s\n", s);
+	for (i = idx; i < len && n + 3 <= sizeof(tmp); i++)
+		n += scnprintf(tmp + n, sizeof(tmp) - n, "%02x", buf[i]);
+	strscpy(s, tmp, sizeof(oled_wp));
+	rc = scnprintf(out, size, "%s\n", s);
+	mutex_unlock(&k618_wp_lock);
+	return rc;
 }
 
 /* ---- char device ---- */
@@ -3576,12 +3617,23 @@ static int k618_release(struct inode *ino, struct file *f)
 	return 0;
 }
 
+static bool k618_client_has_events(struct k618_client *c)
+{
+	unsigned long flags;
+	bool has;
+
+	spin_lock_irqsave(&g_mi->client_lock, flags);
+	has = !list_empty(&c->event_list);
+	spin_unlock_irqrestore(&g_mi->client_lock, flags);
+	return has;
+}
+
 static __poll_t k618_poll(struct file *f, struct poll_table_struct *wait)
 {
 	struct k618_client *c = f->private_data;
 
 	poll_wait(f, &c->event_wait, wait);
-	return list_empty(&c->event_list) ? 0 : (EPOLLIN | EPOLLRDNORM);
+	return k618_client_has_events(c) ? (EPOLLIN | EPOLLRDNORM) : 0;
 }
 
 static ssize_t k618_read(struct file *f, char __user *buf, size_t count, loff_t *off)
@@ -3612,7 +3664,7 @@ static ssize_t k618_read(struct file *f, char __user *buf, size_t count, loff_t 
 			}
 			mutex_unlock(&c->event_lock);
 			ret = wait_event_interruptible(c->event_wait,
-						       !list_empty(&c->event_list));
+						       k618_client_has_events(c));
 			if (ret >= 0)
 				ret = mutex_lock_interruptible(&c->event_lock);
 			if (ret)
@@ -3624,7 +3676,8 @@ static ssize_t k618_read(struct file *f, char __user *buf, size_t count, loff_t 
 			spin_lock_irq(&g_mi->client_lock);
 			list_add(&e->link, &c->event_list);
 			spin_unlock_irq(&g_mi->client_lock);
-			wake_up_interruptible(&c->event_wait);
+			if (ret == 0)
+				ret = -EINVAL;
 			break;
 		}
 		if (copy_to_user(buf + ret, &e->event, len)) {
@@ -3664,6 +3717,35 @@ static int k618_do_register(struct k618_client *c, void *data, bool on)
 	return 0;
 }
 
+static size_t k618_ioctl_min_size(unsigned int nr)
+{
+	switch (nr) {
+	case _IOC_NR(MI_DISP_IOCTL_VERSION):
+		return sizeof(struct disp_version);
+	case _IOC_NR(MI_DISP_IOCTL_REGISTER_EVENT):
+	case _IOC_NR(MI_DISP_IOCTL_DEREGISTER_EVENT):
+		return sizeof(struct disp_event_req);
+	case _IOC_NR(MI_DISP_IOCTL_SET_FEATURE):
+	case _IOC_NR(MI_DISP_IOCTL_GET_FEATURE):
+		return offsetofend(struct disp_feature_req, feature_val);
+	case _IOC_NR(MI_DISP_IOCTL_SET_DOZE_BRIGHTNESS):
+	case _IOC_NR(MI_DISP_IOCTL_GET_DOZE_BRIGHTNESS):
+		return sizeof(struct disp_doze_brightness_req);
+	case _IOC_NR(MI_DISP_IOCTL_SET_LOCAL_HBM):
+		return sizeof(struct disp_local_hbm_req);
+	case _IOC_NR(MI_DISP_IOCTL_GET_BRIGHTNESS):
+		return sizeof(struct disp_brightness_req);
+	case _IOC_NR(MI_DISP_IOCTL_GET_FPS):
+		return offsetofend(struct disp_fps_info, fps);
+	case _IOC_NR(MI_DISP_IOCTL_GET_PANEL_INFO):
+		return sizeof(struct disp_panel_info);
+	case _IOC_NR(MI_DISP_IOCTL_GET_WP_INFO):
+		return sizeof(struct disp_wp_info);
+	default:
+		return 0;
+	}
+}
+
 static long k618_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	struct k618_client *c = f->private_data;
@@ -3671,7 +3753,8 @@ static long k618_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	u8 kdata[64] = {0};
 	int disp_id, rc = 0;
 
-	if (nr >= MI_DISP_IOCTL_NR_MAX || sz > sizeof(kdata))
+	if (_IOC_TYPE(cmd) != 'D' || nr >= MI_DISP_IOCTL_NR_MAX ||
+	    sz > sizeof(kdata) || sz < k618_ioctl_min_size(nr))
 		return -EINVAL;
 	if ((cmd & IOC_IN) && sz && copy_from_user(kdata, (void __user *)arg, sz))
 		return -EFAULT;
@@ -3776,12 +3859,64 @@ static long k618_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	return rc;
 }
 
+#ifdef CONFIG_COMPAT
+struct k618_compat_disp_info {
+	struct disp_base base;
+	__u32 info_len;
+	compat_uptr_t info;
+};
+
+static long k618_compat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	unsigned int nr = _IOC_NR(cmd);
+
+	if (_IOC_TYPE(cmd) != 'D')
+		return -EINVAL;
+	if (nr == _IOC_NR(MI_DISP_IOCTL_GET_PANEL_INFO) ||
+	    nr == _IOC_NR(MI_DISP_IOCTL_GET_WP_INFO)) {
+		struct k618_compat_disp_info cr;
+		char line[160], name[128];
+		void __user *uinfo;
+		int n, rc = 0;
+
+		if (_IOC_SIZE(cmd) != sizeof(cr))
+			return -EINVAL;
+		if (copy_from_user(&cr, compat_ptr(arg), sizeof(cr)))
+			return -EFAULT;
+		uinfo = compat_ptr(cr.info);
+		if (nr == _IOC_NR(MI_DISP_IOCTL_GET_PANEL_INFO)) {
+			n = scnprintf(line, sizeof(line), "panel_name=%s\n",
+				      k618_panel_name(cr.base.disp_id, name, sizeof(name)));
+		} else {
+			n = k618_wp(cr.base.disp_id, line, sizeof(line));
+			if (n < 0) {
+				rc = n;
+				cr.info_len = 0;
+				if (copy_to_user(compat_ptr(arg), &cr, sizeof(cr)))
+					return -EFAULT;
+				return rc;
+			}
+		}
+		if (uinfo && cr.info_len &&
+		    copy_to_user(uinfo, line, min_t(u32, cr.info_len, n + 1)))
+			rc = -EFAULT;
+		cr.info_len = n;
+		if (copy_to_user(compat_ptr(arg), &cr, sizeof(cr)))
+			return -EFAULT;
+		return rc;
+	}
+	return k618_ioctl(f, cmd, (unsigned long)compat_ptr(arg));
+}
+#endif
+
 static const struct file_operations k618_fops = {
 	.owner          = THIS_MODULE,
 	.open           = k618_open,
 	.release        = k618_release,
 	.unlocked_ioctl = k618_ioctl,
-	.compat_ioctl   = k618_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl   = k618_compat_ioctl,
+#endif
 	.poll           = k618_poll,
 	.read           = k618_read,
 	.llseek         = noop_llseek,	/* no_llseek is gone (6.12) */
@@ -3999,6 +4134,8 @@ int k618_mi_disp_init(void)
 	rc = alloc_chrdev_region(&mi->dev_id, 0, 1, "disp_feature");
 	if (rc)
 		goto err_free;
+	/* Publish g_mi before exposing the char device so early open() cannot dereference NULL. */
+	g_mi = mi;
 	cdev_init(&mi->cdev, &k618_fops);
 	mi->cdev.owner = THIS_MODULE;
 	rc = cdev_add(&mi->cdev, mi->dev_id, 1);
@@ -4019,12 +4156,10 @@ int k618_mi_disp_init(void)
 		rc = PTR_ERR(mi->pdev);
 		goto err_class;
 	}
-	g_mi = mi;
 
 	/* create disp-DSI-0 straight away so the composer's early panel_info read succeeds;
 	 * the real display pointer is filled in by k618_mi_disp_attach() when the panel binds
 	 */
-	k618_mi_disp_attach(NULL);
 	mi->ddev[MI_DISP_PRIMARY] =
 		device_create_with_groups(mi->class, mi->pdev, MKDEV(0, 0), NULL,
 					  k618_groups, "disp-DSI-%d", MI_DISP_PRIMARY);
@@ -4041,6 +4176,7 @@ err_class:
 err_cdev:
 	cdev_del(&mi->cdev);
 err_region:
+	g_mi = NULL;
 	unregister_chrdev_region(mi->dev_id, 1);
 err_free:
 	kfree(mi);

@@ -39,6 +39,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm_runtime.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -61,10 +62,14 @@
 
 static DEFINE_MUTEX(mm_lock);
 static struct Scsi_Host *mm_shost;	/* held from the first lookup to module exit */
+static struct ufs_hba *uic_hba;
+
+static void mm_uic_start_hba(struct ufs_hba *hba);
 
 static struct ufs_hba *mm_hba(void)
 {
 	struct ufs_hba *hba = NULL;
+	bool need_uic = false;
 	unsigned int i;
 
 	mutex_lock(&mm_lock);
@@ -79,9 +84,14 @@ static struct ufs_hba *mm_hba(void)
 		else
 			scsi_host_put(sh);
 	}
-	if (mm_shost)
+	if (mm_shost) {
 		hba = shost_priv(mm_shost);
+		if (!READ_ONCE(uic_hba))
+			need_uic = true;
+	}
 	mutex_unlock(&mm_lock);
+	if (need_uic)
+		mm_uic_start_hba(hba);
 	return hba;
 }
 
@@ -96,16 +106,16 @@ static struct ufs_hba *mm_hba(void)
  * and at each show_hba read. An interrupt adds at most one entry of each kind, so nothing is missed
  * while the hook runs.
  */
-static struct {
+struct mm_uic_stats {
 	u32 pa_total;
 	u32 pa[5];
 	u32 dl_total;
 	u32 dl[15];
 	u32 dme;
-} uic;
+};
+static struct mm_uic_stats uic;
 static const enum ufs_event_type uic_evts[] = { UFS_EVT_PA_ERR, UFS_EVT_DL_ERR, UFS_EVT_DME_ERR };
 static unsigned long long uic_seen[ARRAY_SIZE(uic_evts)];	/* history entries counted */
-static struct ufs_hba *uic_hba;
 static bool uic_hooked;
 
 static void mm_uic_count(enum ufs_event_type evt, u32 val)
@@ -163,14 +173,14 @@ static void mm_check_int_errors(void *data, struct ufs_hba *hba, bool queue_eh_w
 		mm_uic_update(hba);
 }
 
-static void mm_uic_start(void)
+static void mm_uic_start_hba(struct ufs_hba *hba)
 {
-	struct ufs_hba *hba = mm_hba();
 	unsigned long flags;
 	int ret;
 
-	if (!hba) {
-		pr_err("%s: no UFS host, the UIC error counters stay 0\n", __func__);
+	mutex_lock(&mm_lock);
+	if (!hba || READ_ONCE(uic_hba)) {
+		mutex_unlock(&mm_lock);
 		return;
 	}
 	spin_lock_irqsave(hba->host->host_lock, flags);
@@ -182,6 +192,15 @@ static void mm_uic_start(void)
 		pr_err("%s: check_int_errors hook not registered (%d), counted at each read only\n",
 		       __func__, ret);
 	uic_hooked = !ret;
+	mutex_unlock(&mm_lock);
+}
+
+static void mm_uic_start(void)
+{
+	struct ufs_hba *hba = mm_hba();
+
+	if (!hba)
+		pr_info("%s: UFS host not yet ready, will bind on first access\n", __func__);
 }
 
 /* stock: the UFS device W-LU resumed around every query (ufshcd_rpm_get_sync/put_sync) */
@@ -192,7 +211,11 @@ static int mm_read_desc(struct ufs_hba *hba, enum desc_idn id, int index, u8 off
 
 	if (!hba->ufs_device_wlun)
 		return -ENODEV;
-	ufshcd_rpm_get_sync(hba);
+	ret = ufshcd_rpm_get_sync(hba);
+	if (ret < 0) {
+		pm_runtime_put_noidle(&hba->ufs_device_wlun->sdev_gendev);
+		return ret;
+	}
 	ret = ufshcd_read_desc_param(hba, id, index, offset, buf, size);
 	ufshcd_rpm_put_sync(hba);
 	return ret;
@@ -382,6 +405,7 @@ static ssize_t show_hba_show(struct device *dev, struct device_attribute *attr, 
 	};
 	struct ufs_hba *hba = mm_hba();
 	unsigned long flags;
+	struct mm_uic_stats uic_snap = { 0 };
 	int i, n = 0;
 
 	if (!hba)
@@ -389,6 +413,7 @@ static ssize_t show_hba_show(struct device *dev, struct device_attribute *attr, 
 	if (hba == READ_ONCE(uic_hba)) {
 		spin_lock_irqsave(hba->host->host_lock, flags);
 		mm_uic_update(hba);
+		uic_snap = uic;
 		spin_unlock_irqrestore(hba->host->host_lock, flags);
 	}
 	/* a snapshot without the host lock, as stock */
@@ -412,14 +437,14 @@ static ssize_t show_hba_show(struct device *dev, struct device_attribute *attr, 
 	n += sysfs_emit_at(buf, n, "hibern8_exit_cnt = %d\n", hba->ufs_stats.hibern8_exit_cnt);
 	for (i = 0; i < ARRAY_SIZE(evts); i++)
 		n += sysfs_emit_at(buf, n, evts[i].fmt, (u32)hba->ufs_stats.event[evts[i].evt].cnt);
-	n += sysfs_emit_at(buf, n, "pa_err_cnt_total = %d\n", uic.pa_total);
+	n += sysfs_emit_at(buf, n, "pa_err_cnt_total = %d\n", uic_snap.pa_total);
 	for (i = 0; i < 4; i++)
-		n += sysfs_emit_at(buf, n, "pa_lane_%d_err_cnt = %d\n", i, uic.pa[i]);
-	n += sysfs_emit_at(buf, n, "pa_line_reset_err_cnt = %d\n", uic.pa[4]);
-	n += sysfs_emit_at(buf, n, "dl_err_cnt_total = %d\n", uic.dl_total);
+		n += sysfs_emit_at(buf, n, "pa_lane_%d_err_cnt = %d\n", i, uic_snap.pa[i]);
+	n += sysfs_emit_at(buf, n, "pa_line_reset_err_cnt = %d\n", uic_snap.pa[4]);
+	n += sysfs_emit_at(buf, n, "dl_err_cnt_total = %d\n", uic_snap.dl_total);
 	for (i = 0; i < ARRAY_SIZE(dl_names); i++)
-		n += sysfs_emit_at(buf, n, "%s = %d\n", dl_names[i], uic.dl[i]);
-	n += sysfs_emit_at(buf, n, "dme_err_cnt = %d\n", uic.dme);
+		n += sysfs_emit_at(buf, n, "%s = %d\n", dl_names[i], uic_snap.dl[i]);
+	n += sysfs_emit_at(buf, n, "dme_err_cnt = %d\n", uic_snap.dme);
 	return n;
 }
 

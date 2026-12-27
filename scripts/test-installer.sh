@@ -35,20 +35,23 @@ python3 "$MKB/mkbootimg.py" --header_version 4 --kernel "$K618/out-gki/arch/arm6
 # that anykernel-618.sh must strip so the flashed v4 boot.img has ramdisk_size=0).
 truncate -s 128M "$testdir/base-boot.img"
 cmdline=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cmdline"])' "$dist/validation.json")
-for scenario in 'horizon _a' 'recovery _b'; do
-  read -r mode slot <<< "$scenario"
-  AK3_EXPECT_CMDLINE="$cmdline" AK3_EXPECT_NO_RAMDISK=1 \
+for scenario in 'horizon _a fuxi' 'recovery _b nuwa' 'horizon _a ishtar'; do
+  read -r mode slot dev <<< "$scenario"
+  AK3_TEST_DEVICE="$dev" AK3_EXPECT_CMDLINE="$cmdline" AK3_EXPECT_NO_RAMDISK=1 \
     AK3_FLASH_TIMEOUT=180 bash "$PROJECT_ROOT/tools/ak3/flash_test.sh" \
     "$dist/nuwa-kernel-6.18-AnyKernel3.zip" "$testdir/base-boot.img" '' "$mode" "$slot"
 done
+AK3_TEST_DEVICE=unsupported_device AK3_EXPECT_ABORT=1 \
+  AK3_FLASH_TIMEOUT=180 bash "$PROJECT_ROOT/tools/ak3/flash_test.sh" \
+  "$dist/nuwa-kernel-6.18-AnyKernel3.zip" "$testdir/base-boot.img" '' horizon _a
 python3 - "$dist" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 directory = Path(sys.argv[1])
 report = {
     'status': 'passed',
-    'scenarios': ['Horizon / slot A', 'recovery / slot B'],
-    'checks': ['kernel payload', 'boot ramdisk stripped (embedded in Image)', 'exact command line', 'header fields', 'inactive slot unchanged'],
+    'scenarios': ['Horizon / slot A (fuxi)', 'recovery / slot B (nuwa)', 'Horizon / slot A (ishtar)', 'unsupported device rejection'],
+    'checks': ['device whitelist (nuwa/fuxi/ishtar)', 'kernel payload', 'boot ramdisk stripped (embedded in Image)', 'exact command line', 'header fields', 'inactive slot unchanged'],
     'fixture_partition_bytes': 128 * 1024 * 1024,
     'installer_zip_sha256': hashlib.sha256((directory / 'nuwa-kernel-6.18-AnyKernel3.zip').read_bytes()).hexdigest(),
     'environment': 'isolated PID/mount namespaces, temporary loop images, pinned QEMU 8.2.2',

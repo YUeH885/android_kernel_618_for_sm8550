@@ -99,3 +99,6 @@ report = {
 (Path(sys.argv[2]) / 'runtime-validation.json').write_text(json.dumps(report, indent=2) + '\n')
 print('RUNTIME VALIDATION PASSED')
 PY
+extra=()
+[ ! -f "$dist/installer-validation.json" ] || extra+=(installer-validation.json)
+(cd "$dist" && sha256sum boot.img *.zip kernel.config kernel.symvers validation.json "${extra[@]}" runtime-validation.json first-stage-missing.txt depmod.txt > SHA256SUMS)

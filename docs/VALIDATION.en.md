@@ -41,11 +41,11 @@ The table records the last complete run (bootstrap, build, `verify` and the QEMU
 |:--|:--|
 | Independent upstream reconstruction | **Passed**: 13 repositories, two vendor refs, six partitions and 57 module hashes ([record](../provenance/input-validation.json)) |
 | Source compilation | **Passed**: GKI, 249/249 SoC modules, 30/30 Techpack groups, RPC/EVA, touch/THP, CS35L41 and the ToF module |
-| Final modules and ABI | **407 modules (`.BTF` stripped), 21,330 versioned kernel imports; all 23,466 versioned imports checked against the module or kernel that provides each symbol**; no CRC mismatches or unresolved depmod errors (`zsmalloc` built in, `zram` disabled; `rtg`, `k618_mi_shim`, `sched-walt`, `mi_game`, `perfmgr` staged) |
+| Final modules and ABI | **407 modules (`.BTF` stripped), 21,344 versioned kernel imports; all 23,480 versioned imports checked against the module or kernel that provides each symbol**; no CRC mismatches or unresolved depmod errors (`zsmalloc` built in, `zram` disabled; `rtg`, `k618_mi_shim`, `sched-walt`, `mi_game`, `perfmgr` staged) |
 | GKI source patches | Runs `git apply --reverse --check` for every patch in [patches/gki-6.18.series](../patches/gki-6.18.series) (`memcomp`, `zsmalloc-free`, `vfs-open`, `sched-irqtime`, `psi-irqtime`, `epoll-mask`, and `epoll-slack`) against the build source tree |
 | Embedded-initramfs kernel | vmlinux export CRCs match the base GKI (with `memcomp`, `zstd_page_fast`, `zstd_repeat_tail`, `walt_epss_dt`, `qcom_geni_con_enabled`, `parallel_dag_loader`, and SoC `gdsc_hw_ctrl_disable` enabled); the built-in layer matches `overlay.cpio` (419 entries, module layer only), `boot.img` has `ramdisk_size=0`, and `INITRAMFS_FORCE` is off |
 | boot/AnyKernel3 consistency | Kernel (`Image`, `ramdisk_size=0`) and all 9 command-line entries/order match; no redundant `ramdisk-new.cpio.lz4` in ZIP; required-list checks pass |
-| Installer emulation † | Previous tree: Horizon/slot A and recovery/slot B pass; inactive slot unchanged. Not re-run (see above); the installer script itself is unchanged apart from its command-line list, which the packer checks against the image |
+| Installer emulation † | Previous tree: Horizon/slot A and recovery/slot B pass; inactive slot unchanged. Not re-run (see above); `anykernel-618.sh` now strips leftover boot ramdisk (`ramdisk_size=0`) and enforces the `nuwa`/`fuxi`/`ishtar` device check (`test-installer.sh` covers those devices plus unsupported-device rejection), and the packer checks the command-line list against the image |
 | Kernel runtime in QEMU | Script updated for `memcomp` (BBR/CUBIC defaults, `zram` absent, `cgroup2 memory.reclaim` compression and refault SHA-256 check); not run on this host (`qemu-system-aarch64` not installed), covered on live `fuxi` below |
 | TCP configuration | BBR/CUBIC and fq/fq_codel built in; CUBIC default; official mibbr in module load list |
 | Resource limits | Optional via `MEM_MAX`/`MEM_HIGH`/`MEM_SWAP_MAX`/`CPU_QUOTA`; all logical CPU cores (`JOBS=$(nproc)`) used by default |
@@ -64,7 +64,6 @@ After booting as described in [BUILD](BUILD.en.md#install-on-the-phone):
 adb shell uname -a
 adb shell cat /proc/sys/net/ipv4/tcp_available_congestion_control
 adb shell cat /proc/sys/net/ipv4/tcp_congestion_control
-adb shell cat /sys/module/k618_probe/parameters/in_recovery
 adb shell cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
 adb shell cat /proc/sys/kernel/sched_energy_aware
 adb shell cat /sys/class/power_debug/temp_aware
@@ -72,7 +71,7 @@ adb shell cat /sys/hwconf/hw_mon_info_no_clear
 adb shell su -c 'dmesg | grep -E "fingerprint rules|ufscld"'
 ```
 
-Defaults should be **6.18.32**, `in_recovery` reading `N` (in a recovery such as TWRP it reads `Y` and the recovery's own interface starts), every policy running `walt` with `/proc/sys/walt` populated (falling back to `schedutil` if `sched-walt` is omitted), `sched_energy_aware` reading `1`, and `temp_aware` reading `10`; the kernel log names the touch rules (`m3` on a 13, `m2` elsewhere) and, on a KIOXIA UFS part, ufscld. Check touch/gestures, display, AOD exit by fingerprint, calls/mobile data, Wi-Fi, audio, every camera, fingerprint/face unlock, and unplugged screen-off suspend. On a 42 02 0b panel, also check fingerprint unlock at low brightness and from AOD. On every phone check a fingerprint unlock from screen off at the first attempt, and on the 13 fingerprint unlock with the screen on and off; where a wireless charger is at hand, check wireless and reverse charging.
+Defaults should be **6.18.32**, every policy running `walt` with `/proc/sys/walt` populated (falling back to `schedutil` if `sched-walt` is omitted), `sched_energy_aware` reading `1`, and `temp_aware` reading `10` (when built with `PROBE=1`, `/sys/module/k618_probe/parameters/in_recovery` also reads `N` in Android and `Y` in recovery such as TWRP); the kernel log names the touch rules (`m3` on a 13, `m2` elsewhere) and, on a KIOXIA UFS part, ufscld. Check touch/gestures, display, AOD exit by fingerprint, calls/mobile data, Wi-Fi, audio, every camera, fingerprint/face unlock, and unplugged screen-off suspend. On a 42 02 0b panel, also check fingerprint unlock at low brightness and from AOD. On every phone check a fingerprint unlock from screen off at the first attempt, and on the 13 fingerprint unlock with the screen on and off; where a wireless charger is at hand, check wireless and reverse charging.
 
 <a id="scope"></a>
 

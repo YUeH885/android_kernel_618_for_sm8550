@@ -23,7 +23,7 @@ After `BUILD AND PACKAGE VALIDATION PASSED`, follow [VALIDATION](VALIDATION.en.m
 
 ## 2 · Identify the phone and back up boot
 
-The main targets are **Xiaomi 13 Pro / nuwa** and **Xiaomi 13 / fuxi** with the HyperOS 4 ROMs specified on the home page. The **13 Ultra / ishtar** adaptation has not been run on that phone yet; use only temporary boot on `ishtar` until it is tested. The bootloader must be unlocked. Install Android platform-tools on the host and enable USB debugging. AnyKernel3 device checks are disabled, so check before installation:
+The main targets are **Xiaomi 13 Pro / nuwa** and **Xiaomi 13 / fuxi** with the HyperOS 4 ROMs specified on the home page. The **13 Ultra / ishtar** adaptation has not been run on that phone yet; use only temporary boot on `ishtar` until it is tested. The bootloader must be unlocked. Install Android platform-tools on the host and enable USB debugging. AnyKernel3 enforces a device check for `nuwa`, `fuxi`, and `ishtar`, and you should still check the device, ROM, and active slot before installation:
 
 ```bash
 adb shell getprop ro.product.device
@@ -56,7 +56,7 @@ fastboot getvar current-slot
 fastboot boot dist/release/boot.img
 ```
 
-Temporary boot does not flash boot; Android still writes user data and this kernel's diagnostic logger writes rawdump. Complete the [phone checks](VALIDATION.en.md#device), then choose one installation method:
+Temporary boot does not flash boot; Android still writes user data (and diagnostic builds with `PROBE=1` write logs to rawdump). Complete the [phone checks](VALIDATION.en.md#device), then choose one installation method:
 
 | Method | Action |
 |:--|:--|
@@ -72,7 +72,7 @@ Keep the kernel and its embedded module layer matched; the AnyKernel3 ZIP replac
 | Topic | What to know |
 |:--|:--|
 | Root manager | Official KernelSU v3.3.2 is built into the kernel (without SUSFS). The built-in KernelSU accepts only the official KernelSU manager's signature: managers of KernelSU forks report it as not installed and offer an LKM installation. LKM mode does not apply to this kernel: KernelSU is already built in, and LKM modules are for kernels without it. Use the official manager; if init_boot was patched for LKM before, flash the stock init_boot back (the phone still boots without that, but the old module fails to load at every boot). |
-| Boot logo handoff | The default command line sets `msm_drm.k618_cont_splash=1`, handing off the bootloader's lit MI logo directly into the HyperOS boot animation without a black screen gap. For `fastboot boot` (where the bootloader leaves no active splash display), build with `CONT_SPLASH=0`. |
+| Boot logo handoff | The default command line sets `msm_drm.k618_cont_splash=1`, handing off the bootloader's lit MI logo directly into the HyperOS boot animation without a black screen gap. For `fastboot boot` (where the bootloader leaves no active splash display), generate a temporary image with `(. profiles/default.env; CONT_SPLASH=0 bash kernel-6.18/k618_timg.sh fastboot)` (the full `build` pipeline and AnyKernel3 ZIP keep `k618_cont_splash=1` for permanent flashing). |
 | Xiaomi 13 touch | The 13's stock rules on the fingerprint path are chosen from the touch firmware name (`st_fts_m3`); `dmesg \| grep "fingerprint rules"` shows which rules a phone got. |
 
 ## 4 · Rollback and troubleshooting

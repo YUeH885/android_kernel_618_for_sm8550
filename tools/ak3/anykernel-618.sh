@@ -4,12 +4,15 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=Xiaomi 13 Pro - Linux 6.18
-do.devicecheck=0
+kernel.string=Xiaomi 13 / 13 Pro / 13 Ultra - Linux 6.18
+do.devicecheck=1
 do.modules=0
 do.systemless=0
 do.cleanup=1
 do.cleanuponabort=0
+device.name1=nuwa
+device.name2=fuxi
+device.name3=ishtar
 '; } # end properties
 
 
@@ -20,8 +23,8 @@ BLOCK=boot;
 IS_SLOT_DEVICE=1;
 RAMDISK_COMPRESSION=auto;
 PATCH_VBMETA_FLAG=auto;
-# The package replaces the complete ramdisk and integrates KernelSU. A compressed replacement
-# ramdisk is not valid input for the core's Magisk cpio test, so disable that detection branch.
+# The boot partition keeps ramdisk_size=0 (module layer is embedded in Image via
+# CONFIG_INITRAMFS_SOURCE), so skip Magisk ramdisk detection on the empty boot ramdisk.
 NO_MAGISK_CHECK=1;
 
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)

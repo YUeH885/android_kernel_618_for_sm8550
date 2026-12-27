@@ -11,14 +11,22 @@ if [ -e "$BUILD_ROOT" ] && [ -n "$(find "$BUILD_ROOT" -mindepth 1 -maxdepth 1 -p
   echo "BUILD_ROOT is nonempty and unprepared; choose an empty directory: $BUILD_ROOT" >&2
   exit 2
 fi
-for command in tar zstd git python3 rsync make gcc g++ flex bison bc lz4 cpio depmod zip unzip; do
+for command in tar zstd git python3 perl readelf rsync make gcc g++ flex bison bc lz4 cpio depmod zip unzip; do
   command -v "$command" >/dev/null || { echo "Missing $command; see docs/PROVENANCE.en.md#acquire" >&2; exit 2; }
 done
 cd "$PROJECT_ROOT"
-for archive in assets/k618-workspace.tar.zst assets/support-inputs.tar.zst assets/anykernel3.tar.zst assets/qemu-user-static.deb; do
+required_archives=(assets/k618-workspace.tar.zst assets/support-inputs.tar.zst assets/anykernel3.tar.zst)
+if [ "${WITH_INSTALLER_QEMU:-0}" = 1 ]; then
+  required_archives+=(assets/qemu-user-static.deb)
+fi
+for archive in "${required_archives[@]}"; do
   [ -f "$archive" ] || { echo 'Offline input cache missing; use bash scripts/run-limited.sh bootstrap to reconstruct inputs from upstream.' >&2; exit 2; }
 done
-sha256sum -c assets/SHA256SUMS
+if [ -f assets/qemu-user-static.deb ]; then
+  sha256sum -c assets/SHA256SUMS
+else
+  grep -v 'qemu-user-static\.deb$' assets/SHA256SUMS | sha256sum -c -
+fi
 mkdir -p "$BUILD_ROOT"
 printf '%s\n' "$PROJECT_ROOT" > "$BUILD_ROOT/.xiaomi13-k618-workspace"
 tar --no-same-owner --zstd -xf assets/k618-workspace.tar.zst -C "$BUILD_ROOT"

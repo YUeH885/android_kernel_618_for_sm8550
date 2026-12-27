@@ -4,7 +4,7 @@
 
 [English](README.md)
 
-[下载内核包](https://github.com/JiaqiLi404/android_kernel_618_for_sm8550/releases/tag/v6.18.32-nuwa.5) · 预发布，真机验证待完成。
+[下载内核包](https://github.com/JiaqiLi404/android_kernel_618_for_sm8550/releases/tag/v6.18.32-nuwa.5) · 预发布；已在小米 13（`fuxi`）真机验证，`ishtar` 与 `nuwa` `42 02 0b` 面板待实机验证。
 
 目标设备：**小米 13 Pro / nuwa**（主要目标；38 0c 0a 与 42 02 0b 两种面板均已处理）与 **小米 13 / fuxi**（已在 HyperOS 4 `OS4.0.2.0.XMCCNXM` 真机验证：显示、触摸、Wi-Fi、四摄与 OIS、4K60 录像、s2idle 深度睡眠及 `memcomp` `zstd` 内存压缩）。同时包含 **小米 13 Ultra / ishtar** 的驱动适配（第二触摸中断、M1 面板调校与 peak HDR、相机 PHY、OIS 与镜头归位、PM8008 相机电源、ToF 测距）；`ishtar` 与 42 02 0b 面板尚未在对应真机上运行过。配套环境：**NikoHyper / HyperOS 4**（`OS4.0.24.0.XEOCNXM` / `OS4.0.2.0.XMCCNXM`）。其他 ROM / vendor 组合需单独适配。安装前请先看[使用须知](docs/BUILD.zh-CN.md#使用须知)：root 管理器与开机黑屏。
 

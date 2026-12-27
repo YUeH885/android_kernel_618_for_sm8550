@@ -23,7 +23,7 @@ bash scripts/run-limited.sh build
 
 ## 2 · 核对手机并备份
 
-主要目标为 **小米 13 Pro / nuwa** 与 **小米 13 / fuxi** 及首页指定的 HyperOS 4 配套 ROM。**13 Ultra / ishtar** 的适配尚未在该机型真机运行，测试前在其上只使用临时引导。手机需解锁 bootloader；宿主安装 Android platform-tools，手机开启 USB 调试。AnyKernel3 的设备检查已关闭，安装前自行核对：
+主要目标为 **小米 13 Pro / nuwa** 与 **小米 13 / fuxi** 及首页指定的 HyperOS 4 配套 ROM。**13 Ultra / ishtar** 的适配尚未在该机型真机运行，测试前在其上只使用临时引导。手机需解锁 bootloader；宿主安装 Android platform-tools，手机开启 USB 调试。AnyKernel3 已启用 `nuwa` / `fuxi` / `ishtar` 机型校验，安装前仍应自行核对机型、ROM 与当前槽位：
 
 ```bash
 adb shell getprop ro.product.device
@@ -56,7 +56,7 @@ fastboot getvar current-slot
 fastboot boot dist/release/boot.img
 ```
 
-临时引导不刷写 boot；系统仍会写入用户数据，此内核的诊断日志器也会写 rawdump。按 [真机检查清单](VALIDATION.zh-CN.md#device)验证后，选择一种永久安装方法：
+临时引导不刷写 boot；系统仍会写入用户数据（`PROBE=1` 诊断构建还会写 rawdump 日志）。按 [真机检查清单](VALIDATION.zh-CN.md#device)验证后，选择一种永久安装方法：
 
 | 方法 | 操作 |
 |:--|:--|
@@ -72,7 +72,7 @@ fastboot boot dist/release/boot.img
 | 项目 | 说明 |
 |:--|:--|
 | root 管理器 | 内核内置官方 KernelSU v3.3.2（不含 SUSFS）。内置的 KernelSU 只认官方 KernelSU 管理器的签名：KernelSU 分支版本的管理器会显示“未安装”，并提示用 LKM 方式安装。LKM 方式不适用于本内核：KernelSU 已编进内核，LKM 模块是给不带 KernelSU 的内核用的。请使用官方管理器；以前用 LKM 修补过 init_boot 的，最好刷回原厂 init_boot（不刷也能开机，只是每次开机加载旧模块都会失败）。 |
-| 开机徽标衔接 | 默认启动参数携带 `msm_drm.k618_cont_splash=1`，内核直接接管 bootloader 点亮的 MI 徽标并平滑过渡到 HyperOS 开机动画，无中间黑屏。若需 `fastboot boot` 临时引导（该路径下 bootloader 不保留连续显示状态），构建时可设置 `CONT_SPLASH=0`。 |
+| 开机徽标衔接 | 默认启动参数携带 `msm_drm.k618_cont_splash=1`，内核直接接管 bootloader 点亮的 MI 徽标并平滑过渡到 HyperOS 开机动画，无中间黑屏。若需 `fastboot boot` 临时引导（该路径下 bootloader 不保留连续显示状态），可用 `(. profiles/default.env; CONT_SPLASH=0 bash kernel-6.18/k618_timg.sh fastboot)` 生成临时镜像（完整 `build` 流程与 AnyKernel3 ZIP 固定保持 `k618_cont_splash=1` 用于永久刷写）。 |
 | 小米 13 的触摸 | 按触摸固件名（`st_fts_m3`）自动采用 13 原厂在指纹路径上的规则；`dmesg \| grep "fingerprint rules"` 可看到当前手机用的规则。 |
 
 ## 4 · 回退与排错

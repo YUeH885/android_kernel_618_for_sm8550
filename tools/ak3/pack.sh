@@ -5,9 +5,8 @@
 # ak3-core.sh (they were renamed to uppercase in 2024), so an unpinned clone can silently
 # stop matching the install script. Bump AK3_REF and re-run tools/ak3/flash_test.sh together.
 #
-# AK3_INSTALL=<file> packs that install script instead of tools/ak3/anykernel.sh, and
-# AK3_EXTRA="<src>=<name> ..." puts more files in the zip (the 6.18 test kernel needs both:
-# tools/ak3/anykernel-618.sh and the ramdisk, packed by tools/ak3/pack618.sh).
+# AK3_INSTALL=<file> packs that install script instead of tools/ak3/anykernel-618.sh, and
+# AK3_EXTRA="<src>=<name> ..." puts more files in the zip.
 #
 # usage: tools/ak3/pack.sh <Image> <out.zip> [ak3-ref]
 set -euo pipefail

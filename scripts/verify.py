@@ -16,6 +16,23 @@ def check(condition, message):
         raise SystemExit(message)
 
 
+def elf64_section_names(data):
+    check(len(data) >= 64 and data[:5] == b'\x7fELF\x02', 'Invalid ELF64 object')
+    e_shoff = struct.unpack_from('<Q', data, 40)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 58)
+    check(e_shoff and e_shnum and e_shstrndx < e_shnum, 'Missing ELF64 section header table')
+    str_off = e_shoff + e_shstrndx * e_shentsize
+    shstr_offset, shstr_size = struct.unpack_from('<QQ', data, str_off + 24)
+    shstrtab = data[shstr_offset:shstr_offset + shstr_size]
+    names = set()
+    for i in range(e_shnum):
+        sh_name = struct.unpack_from('<I', data, e_shoff + i * e_shentsize)[0]
+        if sh_name < len(shstrtab):
+            end = shstrtab.find(b'\0', sh_name)
+            names.add(shstrtab[sh_name:end if end != -1 else len(shstrtab)].decode('latin1'))
+    return names
+
+
 def cpio_files(data):
     files = {}
     pos = 0
@@ -52,6 +69,9 @@ def main():
     cmdline = image[44:1580].split(b'\0', 1)[0].decode()
     check(len(kernel) == kernel_size and len(ramdisk) == ramdisk_size, 'Truncated boot image')
     check(ramdisk_size == 0, f'Expected v4 boot image with ramdisk_size=0 (embedded in Image), got {ramdisk_size}')
+    ir_image = build / 'out-gki-ir/arch/arm64/boot/Image'
+    check(ir_image.is_file() and ir_image.read_bytes() == kernel,
+          'boot.img kernel differs from out-gki-ir/arch/arm64/boot/Image')
     with zipfile.ZipFile(dist / 'nuwa-kernel-6.18-AnyKernel3.zip') as archive:
         check(archive.testzip() is None, 'AK3 zip CRC failure')
         check(archive.read('Image') == kernel, 'AK3 kernel differs from boot.img')
@@ -75,16 +95,27 @@ def main():
     check(any(line.startswith('CONFIG_INITRAMFS_SOURCE=') and line.endswith('/initramfs.cpio"')
               for line in ir_config), 'Embedded-initramfs kernel has no module-layer source')
     check('CONFIG_INITRAMFS_FORCE=y' not in ir_config, 'INITRAMFS_FORCE is enabled')
-    # Verify relinked vmlinux did not carry stripped-away invalid .BTF sections in staged modules.
-    for sample in ('kiwi_v2.ko', 'msm_drm.ko', 'ipam.ko'):
-        sp = build / 'boot-test/stage/rd/lib/modules' / sample
-        if sp.is_file():
-            sec = subprocess.run(['readelf', '-SW', str(sp)], stdout=subprocess.PIPE, text=True, check=True).stdout
-            check(' .BTF ' not in sec, f'Staged module {sample} still contains unused .BTF section')
+    umh = files['k618_umh']
+    check(len(umh) >= 64 and umh[:6] == b'\x7fELF\x02\x01' and struct.unpack_from('<H', umh, 18)[0] == 183,
+          'k618_umh is not a valid AArch64 ELF binary')
     modules = {Path(n).name: value for n, value in files.items() if n.startswith('lib/modules/') and n.endswith('.ko')}
+    # Verify relinked vmlinux did not leave stripped-away invalid .BTF sections in any embedded module.
+    btf_modules = sorted(name for name, blob in modules.items() if '.BTF' in elf64_section_names(blob))
+    check(not btf_modules, 'Embedded modules still contain unused .BTF section: ' + ', '.join(btf_modules[:10]))
     for listing in ('modules.load', 'k618_batch.load'):
         for name in files['lib/modules/' + listing].decode().splitlines():
             check(name in modules, f'{listing} names missing module {name}')
+    core_modules = [
+        'msm_drm.ko', 'msm_kgsl.ko', 'kiwi_v2.ko', 'camera.ko',
+        'fts_touch_spi.ko', 'xiaomi_touch.ko', 'cs35l41_dlkm.ko',
+        'frpc-adsprpc.ko', 'qti_battery_charger.ko', 'qcom-hv-haptics.ko',
+        'ufs-qcom.ko', 'k618_load.ko', 'k618_insmod.ko', 'k618_mi_thermal.ko',
+    ]
+    missing_core = [m for m in core_modules if m not in modules]
+    check(not missing_core, 'Core hardware/project modules missing: ' + ', '.join(missing_core))
+    mod_opts = files['lib/modules/modules.options'].decode()
+    check('options k618_load ' in mod_opts and 'options k618_insmod ' in mod_opts,
+          'modules.options is missing k618_load or k618_insmod options')
     check('mibbr.ko' in modules and
           'mibbr.ko' in files['lib/modules/k618_batch.load'].decode().splitlines(),
           'Official TCP policy module missing from the load list')
@@ -162,8 +193,8 @@ def main():
     summary = re.search(r'k618_stage_crc: (\d+) modules, (\d+) versioned imports checked, (\d+) differ, '
                         r'(\d+) with no provider here', stage_crc.stdout)
     check(summary is not None, 'Module import check gave no summary:\n' + stage_crc.stdout[-2000:])
-    check(stage_crc.returncode == 0 and summary[3] == '0',
-          'Module import CRC mismatch against a module or vmlinux provider:\n' + stage_crc.stdout[-3000:])
+    check(stage_crc.returncode == 0 and summary[3] == '0' and summary[4] == '0',
+          'Module import CRC mismatch or missing provider:\n' + stage_crc.stdout[-3000:])
     check(int(summary[2]) > imports_checked, 'Module-to-module imports were not inspected')
     stage_imports = {'modules': int(summary[1]), 'versioned_imports_checked': int(summary[2]),
                      'mismatches': 0, 'without_staged_provider': int(summary[4]),
@@ -181,8 +212,16 @@ def main():
         check(option in config_lines, f'Missing kernel option {option}')
     check('CONFIG_KSU_SUSFS=y' not in config_lines, 'Unexpected CONFIG_KSU_SUSFS=y in official KernelSU build')
     cmdline_items = cmdline.split()
-    for argument in ('msm_drm.k618_cont_splash=1',
-                     'sysctl.kernel.sched_util_clamp_min_rt_default=0'):
+    expected_splash = 'msm_drm.k618_cont_splash=0' if os.environ.get('CONT_SPLASH') == '0' else 'msm_drm.k618_cont_splash=1'
+    for argument in ('log_buf_len=2M',
+                     'sysctl.kernel.printk=1',
+                     'panic=5',
+                     expected_splash,
+                     'sysctl.kernel.sched_util_clamp_min_rt_default=0',
+                     'android_arch_task_struct_size=1024',
+                     'sched_proxy_exec=0',
+                     'erofs.reserved_pages=64',
+                     'restrict_cma_redirect=false'):
         check(argument in cmdline_items, f'Missing boot argument {argument}')
     check('kernelsu.allow_shell=1' not in cmdline_items,
           'Unexpected debug argument kernelsu.allow_shell=1 in release cmdline')

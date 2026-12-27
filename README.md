@@ -4,7 +4,7 @@
 
 [简体中文](README.zh-CN.md)
 
-[Download kernel packages](https://github.com/JiaqiLi404/android_kernel_618_for_sm8550/releases/tag/v6.18.32-nuwa.5) · Pre-release; physical-device validation is pending.
+[Download kernel packages](https://github.com/JiaqiLi404/android_kernel_618_for_sm8550/releases/tag/v6.18.32-nuwa.5) · Pre-release; verified on Xiaomi 13 (`fuxi`), while `ishtar` and the `nuwa` `42 02 0b` panel await physical-device testing.
 
 Device: **Xiaomi 13 Pro / nuwa** (main target; both of its panel variants, 38 0c 0a and 42 02 0b, are handled) and **Xiaomi 13 / fuxi** (verified on HyperOS 4 `OS4.0.2.0.XMCCNXM`: display, touch, Wi-Fi, all 4 cameras + OIS, 4K60 video recording, s2idle deep sleep, and `memcomp` with `zstd`). Driver adaptations for **Xiaomi 13 Ultra / ishtar** are included (second touch IRQ, M1 panel tuning and peak HDR, camera PHY, OIS and park lens, PM8008 camera PMIC, ToF sensor); `ishtar` and the `42 02 0b` panel have not been run on physical units yet. Software target: **NikoHyper / HyperOS 4** (`OS4.0.24.0.XEOCNXM` / `OS4.0.2.0.XMCCNXM`). Other ROM/vendor combinations require separate adaptation. Before installing, read the [usage notes](docs/BUILD.en.md#usage-notes) on the root manager and the boot screen.
 

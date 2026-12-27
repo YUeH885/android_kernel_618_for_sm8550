@@ -76,13 +76,18 @@ mknod -m 444 "$root/dev/random" c 1 8
 mknod -m 444 "$root/dev/urandom" c 1 9
 
 # Android's getprop, and the process list AK3 uses to tell a booted phone from recovery
+test_device=${AK3_TEST_DEVICE:-fuxi}
 rm -f "$root/system/bin/getprop" "$root/system/bin/ps"
 cat > "$root/system/bin/getprop" <<EOF
 #!/system/bin/sh
 case "\$1" in
   ro.boot.slot_suffix) echo $slot ;;
   ro.build.type) echo user ;;
-  "") echo "[ro.boot.slot_suffix]: [$slot]" ;;
+  ro.product.device|ro.product.vendor.device|ro.product.odm.device|ro.product.system.device|ro.build.product) echo $test_device ;;
+  "")
+    echo "[ro.boot.slot_suffix]: [$slot]"
+    echo "[ro.product.device]: [$test_device]"
+    ;;
 esac
 EOF
 if [ "$mode" != recovery ]; then
@@ -149,6 +154,15 @@ rc=$?
 set -e
 sed -n 's/^ui_print \{0,1\}//p' "$w/out.log" | sed '/^\s*$/d' | sed 's/^/  | /'
 say "update-binary exited $rc after $((SECONDS - start))s"
+if [ "${AK3_EXPECT_ABORT:-0}" = 1 ]; then
+  [ $hung -eq 0 ] || fail "update-binary hung (killed after ${limit}s)"
+  [ $rc -ne 0 ] && grep -q 'Aborting' "$w/out.log" || fail "expected device check abort, got exit $rc"
+  for l in "${loops[@]}"; do blockdev --flushbufs "$l"; done
+  cmp -s "$w/boot$slot.img" "$boot" || fail "aborted flash modified active slot (boot$slot)"
+  cmp -s "$w/boot$other.img" "$boot" || fail "aborted flash modified inactive slot (boot$other)"
+  echo "ak3 flash test ($mode, slot $slot, device $test_device): OK -- unsupported device rejected without touching boot partitions"
+  exit 0
+fi
 if [ $hung -eq 1 ] || [ $rc -ne 0 ] || ! grep -q 'Done!' "$w/out.log"; then
   echo "--- stderr (shell trace), last 60 lines ---"; tail -n 60 "$w/err.log"
   [ $hung -eq 1 ] && fail "update-binary hung (killed after ${limit}s)"

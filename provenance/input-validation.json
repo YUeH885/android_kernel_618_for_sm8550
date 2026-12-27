@@ -79,7 +79,7 @@
       "sha256": "393b14d878fd16624477a3e81b2d3702186c120bd738701885c0a98f5c15caf3"
     }
   ],
-  "xiaomi_modules": 54,
+  "xiaomi_modules": 57,
   "status": "passed",
   "toolchain_tree_differences": {},
   "build_input_equivalence": {

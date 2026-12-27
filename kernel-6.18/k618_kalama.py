@@ -296,6 +296,21 @@ K618_POOL_RESV = """/*
  * qcom_iommu_generate_resv_regions() did, so that the DMA layer allocates inside them (the entries
  * are sorted, as in the DT; qcom_iommu_get_fast_iova_range reads the same property).
  */
+static int k618_of_cells(struct device_node *np, const char *prop, int def)
+{
+	struct device_node *parent;
+	u32 cells;
+
+	/* Walk ancestors directly to avoid 6.18's OF warning when ipa@3e00000 omits cells. */
+	for (parent = of_get_parent(np); parent; parent = of_get_next_parent(parent)) {
+		if (!of_property_read_u32(parent, prop, &cells)) {
+			of_node_put(parent);
+			return cells;
+		}
+	}
+	return def;
+}
+
 static void k618_addr_pool_resv_regions(struct device *dev, struct device_node *np,
 					struct list_head *head)
 {
@@ -305,8 +320,8 @@ static void k618_addr_pool_resv_regions(struct device *dev, struct device_node *
 	u64 next = 0;
 
 	p = of_get_property(np, "qcom,iommu-dma-addr-pool", &len);
-	naddr = of_n_addr_cells(np);
-	nsize = of_n_size_cells(np);
+	naddr = k618_of_cells(np, "#address-cells", 1);
+	nsize = k618_of_cells(np, "#size-cells", 1);
 	if (!p || !naddr || !nsize || len % ((naddr + nsize) * sizeof(u32))) {
 		dev_err(dev, "unusable qcom,iommu-dma-addr-pool\\n");
 		return;

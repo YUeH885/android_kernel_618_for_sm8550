@@ -551,6 +551,54 @@ FILE_EDITS = [
     ("drivers/power/supply/qti_battery_charger.c",
      re.compile(r"\treturn scnprintf\(buf, PAGE_SIZE, \"%d\", bcdev->thermal_board_temp\);"),
      "\treturn scnprintf(buf, PAGE_SIZE, \"%d\\\\n\", bcdev->thermal_board_temp);"),
+    # Move ishtar (13 Ultra) NVT fuel gauge & has_dp attributes into a separate group registered
+    # only on ishtar so fuxi/nuwa do not expose 8 unrelated writable fuel-gauge endpoints.
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\t/\* k618: the 13 Ultra's \*/\n"
+                r"(?:\t&class_attr_[a-z0-9_]+\.attr,\n)+"
+                r"\tNULL,\n"
+                r"\};\n"
+                r"ATTRIBUTE_GROUPS\(battery_class\);\n"),
+     "\tNULL,\n"
+     "};\n"
+     "ATTRIBUTE_GROUPS(battery_class);\n\n"
+     "static struct attribute *k618_ultra_attrs[] = {\n"
+     "\t&class_attr_over_peak_flag.attr,\n"
+     "\t&class_attr_current_deviation.attr,\n"
+     "\t&class_attr_power_deviation.attr,\n"
+     "\t&class_attr_average_current.attr,\n"
+     "\t&class_attr_average_temp.attr,\n"
+     "\t&class_attr_start_learn.attr,\n"
+     "\t&class_attr_stop_learn.attr,\n"
+     "\t&class_attr_set_learn_power.attr,\n"
+     "\t&class_attr_get_learn_power.attr,\n"
+     "\t&class_attr_get_learn_power_dev.attr,\n"
+     "\t&class_attr_get_learn_time_dev.attr,\n"
+     "\t&class_attr_constant_power.attr,\n"
+     "\t&class_attr_remaining_time.attr,\n"
+     "\t&class_attr_referance_power.attr,\n"
+     "\t&class_attr_nvt_referance_current.attr,\n"
+     "\t&class_attr_nvt_referance_power.attr,\n"
+     "\t&class_attr_start_learn_b.attr,\n"
+     "\t&class_attr_stop_learn_b.attr,\n"
+     "\t&class_attr_set_learn_power_b.attr,\n"
+     "\t&class_attr_get_learn_power_b.attr,\n"
+     "\t&class_attr_get_learn_power_dev_b.attr,\n"
+     "\t&class_attr_has_dp.attr,\n"
+     "\tNULL,\n"
+     "};\n\n"
+     "static const struct attribute_group k618_ultra_group = {\n"
+     "\t.attrs = k618_ultra_attrs,\n"
+     "};\n\n"
+     "static const struct attribute_group *k618_battery_class_ultra_groups[] = {\n"
+     "\t&battery_class_group,\n"
+     "\t&k618_ultra_group,\n"
+     "\tNULL,\n"
+     "};\n"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\tbcdev->battery_class\.class_groups = battery_class_groups;\n"),
+     "\tbcdev->battery_class.class_groups = k618_charger_is_ishtar() ?\n"
+     "\t\tk618_battery_class_ultra_groups : battery_class_groups;\n"),
     # Cancel all remaining work items on battery_chg_remove to avoid teardown UAF.
     ("drivers/power/supply/qti_battery_charger.c",
      re.compile(r"(\tcancel_work_sync\(&bcdev->subsys_up_work\);\n)"
@@ -700,6 +748,24 @@ FILE_EDITS = [
      "\t\tret = -EBUSY;\n"
      "\t\tgoto done;\n"
      "\t}\n"),
+    # Avoid 6.18 OF warning on legacy /soc/qcom,ipa@3e00000 nodes lacking #address-cells/#size-cells.
+    ("drivers/iommu/arm/arm-smmu/arm-smmu.c",
+     re.compile(r"\tnaddr = of_n_addr_cells\(np\);\n\tnsize = of_n_size_cells\(np\);\n"),
+     "\tnaddr = k618_of_cells(np, \"#address-cells\", 1);\n"
+     "\tnsize = k618_of_cells(np, \"#size-cells\", 1);\n"),
+    ("drivers/iommu/qcom-iommu-util.c",
+     re.compile(r"\tnaddr = of_n_addr_cells\(np\);\n\tnsize = of_n_size_cells\(np\);\n"),
+     "\tnaddr = k618_of_cells(np, \"#address-cells\", 1);\n"
+     "\tnsize = k618_of_cells(np, \"#size-cells\", 1);\n"),
+    # Preserve raw qcom_scm_io_readl() error code in qcom_cpuss_sleep_stats instead of masking it as -EINVAL.
+    ("drivers/soc/qcom/qcom_cpuss_sleep_stats.c",
+     re.compile(r"(\t+ret = qcom_scm_io_readl\(addr, &val\);\n)"
+                r"(\t+)if \(ret\)\n"
+                r"\t+return -EINVAL;\n"),
+     r"\1\2if (ret) {\n"
+     r'\2\tdev_info(&t_info->pdev->dev, "scm io_readl %pa failed: %d\\n", &addr, ret);\n'
+     r"\2\treturn ret;\n"
+     r"\2}\n"),
 ]
 
 # Missing HyperOS 4 /sys/class/qcom-battery integer nodes (verified against stock fuxi
@@ -779,14 +845,340 @@ def _fuxi_batt_node_code(name, pid, fmt, store_kind):
     return code + f"static CLASS_ATTR_{'RW' if parse else 'RO'}({name});\n\n"
 
 
+K618_BATT_STR_STRUCTS = """
+/* k618: stock HyperOS 4 string-message payloads for qcom-battery sysfs nodes */
+#define K618_WLS_TX_UUID_LEN		24
+#define K618_BATT_DEVICE_NAME_LEN	32
+#define K618_BATT_SN_LEN		48
+#define K618_BATT_SPEC_LEN		450
+
+struct k618_wls_tx_uuid_msg {
+	struct pmic_glink_hdr	hdr;
+	u32			property_id;
+	u32			ret_code;
+	char			uuid[K618_WLS_TX_UUID_LEN];
+};
+static_assert(sizeof(struct k618_wls_tx_uuid_msg) == 44);
+
+struct k618_batt_device_name_msg {
+	struct pmic_glink_hdr	hdr;
+	u32			property_id;
+	char			name[K618_BATT_DEVICE_NAME_LEN];
+};
+static_assert(sizeof(struct k618_batt_device_name_msg) == 48);
+
+struct k618_batt_sn_msg {
+	struct pmic_glink_hdr	hdr;
+	u32			property_id;
+	char			data[K618_BATT_SN_LEN];
+};
+static_assert(sizeof(struct k618_batt_sn_msg) == 64);
+
+struct k618_batt_spec_msg {
+	struct pmic_glink_hdr	hdr;
+	u32			property_id;
+	char			data[K618_BATT_SPEC_LEN];
+	u8			pad[2];
+};
+static_assert(sizeof(struct k618_batt_spec_msg) == 468);
+"""
+
+K618_BATT_STR_FIELDS = """\tchar\t\t\tk618_wls_tx_uuid[K618_WLS_TX_UUID_LEN + 1];
+\tchar\t\t\tk618_batt_sn[K618_BATT_SN_LEN + 1];
+\tchar\t\t\tk618_batt_spec[K618_BATT_SPEC_LEN + 1];
+\tchar\t\t\tk618_batt_device_name[K618_BATT_DEVICE_NAME_LEN + 1];
+"""
+
+K618_BATT_STR_HANDLE = """\t\tif (len == sizeof(struct k618_wls_tx_uuid_msg)) {
+\t\t\tstruct k618_wls_tx_uuid_msg *msg = data;
+
+\t\t\tmemcpy(bcdev->k618_wls_tx_uuid, msg->uuid, K618_WLS_TX_UUID_LEN);
+\t\t\tbcdev->k618_wls_tx_uuid[K618_WLS_TX_UUID_LEN] = '\\0';
+\t\t\tack_set = true;
+\t\t\tbreak;
+\t\t}
+\t\tif (len == sizeof(struct k618_batt_device_name_msg)) {
+\t\t\tstruct k618_batt_device_name_msg *msg = data;
+
+\t\t\tmemcpy(bcdev->k618_batt_device_name, msg->name, K618_BATT_DEVICE_NAME_LEN);
+\t\t\tbcdev->k618_batt_device_name[K618_BATT_DEVICE_NAME_LEN] = '\\0';
+\t\t\tack_set = true;
+\t\t\tbreak;
+\t\t}
+\t\tif (len == sizeof(struct k618_batt_sn_msg)) {
+\t\t\tstruct k618_batt_sn_msg *msg = data;
+
+\t\t\tmemcpy(bcdev->k618_batt_sn, msg->data, K618_BATT_SN_LEN);
+\t\t\tbcdev->k618_batt_sn[K618_BATT_SN_LEN] = '\\0';
+\t\t\tack_set = true;
+\t\t\tbreak;
+\t\t}
+\t\tif (len == sizeof(struct k618_batt_spec_msg)) {
+\t\t\tstruct k618_batt_spec_msg *msg = data;
+
+\t\t\tmemcpy(bcdev->k618_batt_spec, msg->data, K618_BATT_SPEC_LEN);
+\t\t\tbcdev->k618_batt_spec[K618_BATT_SPEC_LEN] = '\\0';
+\t\t\tack_set = true;
+\t\t\tbreak;
+\t\t}
+"""
+
+K618_BATT_STR_FUNCS = r'''
+/* k618: runtime ishtar (13 Ultra) check to gate NVT fuel-gauge & has_dp sysfs nodes */
+static bool k618_charger_is_ishtar(void)
+{
+	struct device_node *np;
+	const char *str = NULL;
+	bool ishtar = false;
+
+	np = of_find_node_by_path("/");
+	if (np) {
+		if (!of_property_read_string(np, "model", &str) &&
+		    strstr(str, "ishtar"))
+			ishtar = true;
+		of_node_put(np);
+	}
+	if (!ishtar) {
+		np = of_find_node_by_path("/chosen");
+		if (np) {
+			if (!of_property_read_string(np, "bootargs", &str)) {
+				const char *p = strstr(str, "hwid.project=");
+
+				if (p && simple_strtoul(p + 13, NULL, 0) == 5)
+					ishtar = true;
+			}
+			of_node_put(np);
+		}
+	}
+	return ishtar;
+}
+
+static ssize_t wireless_tx_uuid_show(const struct class *c,
+				     const struct class_attribute *attr, char *buf)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+	struct k618_wls_tx_uuid_msg req_msg = { { 0 } };
+	int rc;
+
+	req_msg.hdr.owner = MSG_OWNER_BC;
+	req_msg.hdr.type = MSG_TYPE_REQ_RESP;
+	req_msg.hdr.opcode = pst->opcode_get;
+	req_msg.property_id = XM_PROP_WIRELESS_TX_UUID;
+
+	rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+	if (rc < 0)
+		return rc;
+
+	return scnprintf(buf, PAGE_SIZE, "%s\n", bcdev->k618_wls_tx_uuid);
+}
+static CLASS_ATTR_RO(wireless_tx_uuid);
+
+static ssize_t wireless_version_forcit_show(const struct class *c,
+					    const struct class_attribute *attr, char *buf)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+	struct wireless_chip_fw_msg req_msg = { { 0 } };
+	char ver[WIRELESS_CHIP_FW_VERSION_LEN + 2] = { 0 };
+	int rc, tries = 0;
+
+	do {
+		if (tries > 0)
+			msleep(200);
+		memset(&req_msg, 0, sizeof(req_msg));
+		req_msg.hdr.owner = MSG_OWNER_BC;
+		req_msg.hdr.type = MSG_TYPE_REQ_RESP;
+		req_msg.hdr.opcode = pst->opcode_get;
+		req_msg.property_id = XM_PROP_FW_VER;
+
+		rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+		if (rc < 0)
+			break;
+		scnprintf(ver, sizeof(ver), "%.*s\n",
+			  WIRELESS_CHIP_FW_VERSION_LEN, bcdev->wireless_chip_fw_version);
+	} while (!strncmp(ver, "updating", 8) && ++tries < 150);
+
+	if (!strncmp(ver, "00.00.00.00", 11) || strstr(ver, "fe"))
+		return scnprintf(buf, PAGE_SIZE, "fail\n");
+	return scnprintf(buf, PAGE_SIZE, "pass\n");
+}
+static CLASS_ATTR_RO(wireless_version_forcit);
+
+static ssize_t batt_sn_show(const struct class *c,
+			    const struct class_attribute *attr, char *buf)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+	struct k618_batt_sn_msg req_msg = { { 0 } };
+	int rc;
+
+	req_msg.hdr.owner = MSG_OWNER_BC;
+	req_msg.hdr.type = MSG_TYPE_REQ_RESP;
+	req_msg.hdr.opcode = pst->opcode_get;
+	req_msg.property_id = XM_PROP_BATT_SN;
+
+	rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+	if (rc < 0)
+		return rc;
+
+	return scnprintf(buf, PAGE_SIZE, "%s\n", bcdev->k618_batt_sn);
+}
+static CLASS_ATTR_RO(batt_sn);
+
+static ssize_t batt_emerg_show(const struct class *c,
+			       const struct class_attribute *attr, char *buf)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+	int rc;
+
+	rc = read_property_id(bcdev, pst, XM_PROP_BATT_EMERG);
+	if (rc < 0)
+		return rc;
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", pst->prop[XM_PROP_BATT_EMERG]);
+}
+
+static ssize_t batt_emerg_store(const struct class *c,
+				const struct class_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+	struct k618_batt_sn_msg req_msg = { { 0 } };
+	int rc;
+
+	/* Stock requires exactly 32-byte string payload in a 64-byte message. */
+	if (strnlen(buf, count) != 32)
+		return -EINVAL;
+
+	req_msg.hdr.owner = MSG_OWNER_BC;
+	req_msg.hdr.type = MSG_TYPE_REQ_RESP;
+	req_msg.hdr.opcode = pst->opcode_set;
+	req_msg.property_id = XM_PROP_BATT_EMERG;
+	memcpy(req_msg.data, buf, 32);
+
+	rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+	return rc < 0 ? rc : count;
+}
+static CLASS_ATTR_RW(batt_emerg);
+
+static ssize_t batt_spec_show(const struct class *c,
+			      const struct class_attribute *attr, char *buf)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+	struct k618_batt_spec_msg *req_msg;
+	int rc;
+
+	req_msg = kzalloc(sizeof(*req_msg), GFP_KERNEL);
+	if (!req_msg)
+		return -ENOMEM;
+
+	req_msg->hdr.owner = MSG_OWNER_BC;
+	req_msg->hdr.type = MSG_TYPE_REQ_RESP;
+	req_msg->hdr.opcode = pst->opcode_get;
+	req_msg->property_id = XM_PROP_BATT_SPEC;
+
+	rc = battery_chg_write(bcdev, req_msg, sizeof(*req_msg));
+	kfree(req_msg);
+	if (rc < 0)
+		return rc;
+
+	return scnprintf(buf, PAGE_SIZE, "%s\n", bcdev->k618_batt_spec);
+}
+
+static ssize_t batt_spec_store(const struct class *c,
+			       const struct class_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+	struct k618_batt_spec_msg *req_msg;
+	int rc;
+
+	if (count > K618_BATT_SPEC_LEN)
+		return -EINVAL;
+
+	req_msg = kzalloc(sizeof(*req_msg), GFP_KERNEL);
+	if (!req_msg)
+		return -ENOMEM;
+
+	req_msg->hdr.owner = MSG_OWNER_BC;
+	req_msg->hdr.type = MSG_TYPE_REQ_RESP;
+	req_msg->hdr.opcode = pst->opcode_set;
+	req_msg->property_id = XM_PROP_BATT_SPEC;
+	memcpy(req_msg->data, buf, count);
+
+	rc = battery_chg_write(bcdev, req_msg, sizeof(*req_msg));
+	kfree(req_msg);
+	return rc < 0 ? rc : count;
+}
+static CLASS_ATTR_RW(batt_spec);
+
+static ssize_t batt_device_name_show(const struct class *c,
+				     const struct class_attribute *attr, char *buf)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
+	struct k618_batt_device_name_msg req_msg = { { 0 } };
+	int rc;
+
+	req_msg.hdr.owner = MSG_OWNER_BC;
+	req_msg.hdr.type = MSG_TYPE_REQ_RESP;
+	req_msg.hdr.opcode = pst->opcode_get;
+	req_msg.property_id = XM_PROP_BATT_DEVICE_NAME;
+
+	rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
+	if (rc < 0)
+		return rc;
+
+	return scnprintf(buf, PAGE_SIZE, "%s\n", bcdev->k618_batt_device_name);
+}
+static CLASS_ATTR_RO(batt_device_name);
+'''
+
 FUXI_BATT_FUNCS = (
     "\n/* k618: HyperOS 4 qcom-battery integer nodes (matched to stock fuxi module) */\n"
     + "".join(_fuxi_batt_node_code(*n) for n in K618_FUXI_BATT_NODES)
+    + K618_BATT_STR_FUNCS
 )
 FUXI_BATT_ATTRS = (
-    "\t/* k618: HyperOS 4 qcom-battery integer nodes */\n"
+    "\t/* k618: HyperOS 4 qcom-battery integer and string nodes */\n"
     + "".join(f"\t&class_attr_{n[0]}.attr,\n" for n in K618_FUXI_BATT_NODES)
+    + "\t&class_attr_wireless_tx_uuid.attr,\n"
+    + "\t&class_attr_wireless_version_forcit.attr,\n"
+    + "\t&class_attr_batt_sn.attr,\n"
+    + "\t&class_attr_batt_emerg.attr,\n"
+    + "\t&class_attr_batt_spec.attr,\n"
+    + "\t&class_attr_batt_device_name.attr,\n"
 )
+
+K618_OF_CELLS = """static int k618_of_cells(struct device_node *np, const char *prop, int def)
+{
+	struct device_node *parent;
+	u32 cells;
+
+	/* Walk ancestors directly to avoid 6.18's OF warning when ipa@3e00000 omits cells. */
+	for (parent = of_get_parent(np); parent; parent = of_get_next_parent(parent)) {
+		if (!of_property_read_u32(parent, prop, &cells)) {
+			of_node_put(parent);
+			return cells;
+		}
+	}
+	return def;
+}
+
+"""
 
 IOMMU_PAGE = """/* 6.18's iommu-pages: zeroed memory by its address, the size in bytes */
 static struct page *__k618_iommu_alloc_page(gfp_t gfp)
@@ -1129,13 +1521,31 @@ INSERTS = [
     ("drivers/iommu/arm/arm-smmu/arm-smmu.c",
      "static struct iommu_domain *arm_smmu_domain_alloc_paging(struct device *dev)\n", SMMU_PGSIZE, "before"),
     ("drivers/iommu/arm/arm-smmu/arm-smmu.c", "static struct platform_driver arm_smmu_driver;\n", SMMU_LAZY, "after"),
+    ("drivers/iommu/arm/arm-smmu/arm-smmu.c",
+     "static void k618_addr_pool_resv_regions(struct device *dev, struct device_node *np,\n",
+     K618_OF_CELLS, "before"),
+    ("drivers/iommu/qcom-iommu-util.c",
+     "static int of_property_walk_each_entry(struct device *dev, const char *propname,\n",
+     K618_OF_CELLS, "before"),
     # 6.18 exports dma_heap_add() and its kin in a namespace of their own
     ("drivers/dma-buf/heaps/qcom_dma_heap.c", "MODULE_LICENSE(\"GPL\");\n",
      "MODULE_IMPORT_NS(\"DMA_BUF_HEAP\");\n", "after"),
-    # HyperOS 4 qcom-battery integer sysfs nodes (smart_chg, screen_cctog, etc.)
+    # HyperOS 4 qcom-battery string structs, callback handlers, and sysfs nodes
+    ("drivers/power/supply/qti_battery_charger.c",
+     "\tchar\t\t\tversion[WIRELESS_CHIP_FW_VERSION_LEN];\n};\n",
+     K618_BATT_STR_STRUCTS, "after"),
+    ("drivers/power/supply/qti_battery_charger.c", "\tint\t\t\tk618_panel_tries;\n",
+     K618_BATT_STR_FIELDS, "after"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     "\t\tif (len == sizeof(*wireless_chip_fw_resp_msg)) {\n"
+     "\t\t\tmemcpy(bcdev->wireless_chip_fw_version, wireless_chip_fw_resp_msg->version, WIRELESS_CHIP_FW_VERSION_LEN);\n"
+     "\t\t\tack_set = true;\n"
+     "\t\t\tbreak;\n"
+     "\t\t}\n",
+     K618_BATT_STR_HANDLE, "after"),
     ("drivers/power/supply/qti_battery_charger.c", "static struct attribute *battery_class_attrs[] = {\n",
      FUXI_BATT_FUNCS, "before"),
-    ("drivers/power/supply/qti_battery_charger.c", "\t&class_attr_has_dp.attr,\n",
+    ("drivers/power/supply/qti_battery_charger.c", "\t&class_attr_pack_vendor_str.attr,\n",
      FUXI_BATT_ATTRS, "after"),
 ]
 

@@ -178,8 +178,8 @@ def xm_enum_text():
            " * moved -- with fuxi's ids fg_vendor reads FG1_FCC (139) and indexes an 8-entry table with\n"
            " * it. Explicit numbers, keyed by name, never by position:\n"
            " *   v = an immediate in the stock module's code for this name;\n"
-           " *   p = position only (fills a gap exactly as wide as fuxi's run there; nothing here\n"
-           " *       sends it). Ids 83-87, 90-93, 165, 167-216 and 218 are unused by stock code.\n"
+           " *   p = position only on fuxi/nuwa (116-136 are NVT fuel gauge ids used on ishtar).\n"
+           " *       Ids 83-87, 90-93, 165, 167-216 are unused by stock code; 218 is ishtar's has_dp.\n"
            " * XM_PROP_MAX is the stock prop_count: replies with an id >= it are dropped.\n"
            " */\n",
            "enum xm_property_id {\n"]
@@ -606,12 +606,12 @@ static CLASS_ATTR_RO(pack_vendor_str);
 '''
 
 # ------------------------------------------------------------------------------------------------
-# The 13 Ultra's own nodes. Its stock qti_battery_charger.ko (ishtar OS3.0.308.0.WMACNXM, read the
-# same way as this phone's, function by function) sends the same id as this phone's for every node
-# both have, and the 13's (fuxi OS3.0.309.0.WMCCNXM) is this phone's exactly. The 13 Ultra adds the
-# NVT fuel gauge's learning nodes on 116-136 -- the enum positions above that were "p" (position
-# only) here, now confirmed by its code -- and has_dp on 218. Each is a plain get (and set):
-# "%d" and kstrtoint, as its stock functions. Nothing on the 13 or 13 Pro reads them.
+# The 13 Ultra's own nodes (gated at runtime in k618_fix618.py so fuxi/nuwa do not expose them).
+# Its stock qti_battery_charger.ko (ishtar OS3.0.308.0.WMACNXM, read the same way as this phone's,
+# function by function) sends the same id as this phone's for every node both have, and the 13's
+# (fuxi OS3.0.309.0.WMCCNXM) is this phone's exactly. The 13 Ultra adds the NVT fuel gauge's
+# learning nodes on 116-136 and has_dp on 218. Each is a plain get (and set): "%d" and kstrtoint,
+# as its stock functions.
 # ------------------------------------------------------------------------------------------------
 K618_ULTRA_NODES = [
     # (node, id, writable)

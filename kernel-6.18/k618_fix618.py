@@ -277,9 +277,25 @@ FILE_EDITS = [
     # the bus-range property is read here instead (K618_BUS_RANGE), and struct pci_dev's aer_stats
     # is private too -- the driver only reads the core's AER counters for its own sysfs, so those
     # go through a NULL pointer, which every one of its users already checks for
+    # Clamp small-DBI num_buses after reading bus-range so a bus-range DT property cannot
+    # widen cfg1 iATU over the memory window.
     ("drivers/pci/controller/pci-msm.c",
-     re.compile(r"if \(!of_pci_parse_bus_range\(dev->pdev->dev\.of_node, &res\)\)"),
-     "if (!k618_of_pci_bus_range(dev->pdev->dev.of_node, &res))"),
+     re.compile(r"\t/\* k618: kalama's layout has room for buses 0 and 1 only \(k618_ecam_res\) \*/\n"
+                r"\tif \(k618_small_dbi\(dev\)\)\n"
+                r"\t\tnum_buses = 2;\n\n"
+                r"\t/\* Assign ECAM base and limits bus 1 \(cfg0\) and buses 2-255 \(cfg1\) \*/\n"
+                r"\tcfg0_ecam_base = dbi->start \+ SZ_1M;\n"
+                r"\tcfg0_ecam_limit = cfg0_ecam_base \+ SZ_1M - 1;\n\n"
+                r"\tif \(!of_pci_parse_bus_range\(dev->pdev->dev\.of_node, &res\)\)\n"
+                r"\t\tnum_buses = res\.end - res\.start \+ 1;\n"),
+     "\t/* Assign ECAM base and limits bus 1 (cfg0) and buses 2-255 (cfg1) */\n"
+     "\tcfg0_ecam_base = dbi->start + SZ_1M;\n"
+     "\tcfg0_ecam_limit = cfg0_ecam_base + SZ_1M - 1;\n\n"
+     "\tif (!k618_of_pci_bus_range(dev->pdev->dev.of_node, &res))\n"
+     "\t\tnum_buses = res.end - res.start + 1;\n\n"
+     "\t/* k618: kalama's layout has room for buses 0 and 1 only (k618_ecam_res) */\n"
+     "\tif (k618_small_dbi(dev) && num_buses > 2)\n"
+     "\t\tnum_buses = 2;\n"),
     ("drivers/pci/controller/pci-msm.c",
      re.compile(r"(\t\t\tpcie_dev->aer_stats = )pcidev->aer_stats;"),
      r"\1NULL;\t/* 6.18: the core keeps its AER counters to itself */"),
@@ -290,9 +306,25 @@ FILE_EDITS = [
      re.compile(r"(out_free:\n)\tiommu_fwspec_free\(dev\);\n"), r"\1"),
 
 
+    # Verify the matched platform device is bound to arm_smmu_driver before reading drvdata.
     ("drivers/iommu/arm/arm-smmu/arm-smmu.c",
-     re.compile(r"driver_find_device_by_fwnode\(&arm_smmu_driver\.driver,\s*fwnode\)"),
-     "bus_find_device_by_fwnode(&platform_bus_type, fwnode)"),
+     re.compile(r"struct arm_smmu_device \*arm_smmu_get_by_fwnode\(struct fwnode_handle \*fwnode\)\n"
+                r"\{\n"
+                r"\tstruct device \*dev = (?:driver_find_device_by_fwnode\(&arm_smmu_driver\.driver,\s*fwnode\)|bus_find_device_by_fwnode\(&platform_bus_type,\s*fwnode\));\n"
+                r"\tput_device\(dev\);\n"
+                r"\treturn dev \? dev_get_drvdata\(dev\) : NULL;\n"
+                r"\}"),
+     "struct arm_smmu_device *arm_smmu_get_by_fwnode(struct fwnode_handle *fwnode)\n"
+     "{\n"
+     "\tstruct device *dev = bus_find_device_by_fwnode(&platform_bus_type, fwnode);\n"
+     "\tstruct arm_smmu_device *smmu = NULL;\n\n"
+     "\tif (dev) {\n"
+     "\t\tif (dev->driver == &arm_smmu_driver.driver)\n"
+     "\t\t\tsmmu = dev_get_drvdata(dev);\n"
+     "\t\tput_device(dev);\n"
+     "\t}\n"
+     "\treturn smmu;\n"
+     "}"),
     ("drivers/iommu/arm/arm-smmu/arm-smmu.c",
      re.compile(r"(\terr = iommu_device_sysfs_add\(&smmu->iommu, smmu->dev, NULL,\n"
                 r"(?:.*\n)*?\t\tdev_err\(dev, \"Failed to register iommu\\n\"\);\n"
@@ -491,17 +523,19 @@ FILE_EDITS = [
      "{\n"
      "\tstruct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,\n"
      "\t\t\t\tbattery_class);\n"
-     "\tint rc, retry, tmp_serial;\n"
+     "\tint rc = 0, retry, tmp_serial;\n"
      "\tstatic u16 total_length;\n"
-     "\tstatic u8 serial_number;\n"
+     "\tstatic u16 serial_number;\n"
      "\tstatic u8 fw_area;\n\n"
      "\tmutex_lock(&k618_wls_bin_lock);\n"
      "\tpr_debug(\"wls_bin: count=%zu\\\\n\", count);\n"
      "\tif (count >= 7 && strncmp(\"length:\", buf, 7) == 0) {\n"
-     "\t\tif (kstrtou16(buf + 7, 10, &total_length)) {\n"
+     "\t\tu16 new_len;\n"
+     "\t\tif (kstrtou16(buf + 7, 10, &new_len) || new_len > 256U * MAX_STR_LEN) {\n"
      "\t\t\tmutex_unlock(&k618_wls_bin_lock);\n"
      "\t\t\treturn -EINVAL;\n"
      "\t\t}\n"
+     "\t\ttotal_length = new_len;\n"
      "\t\tserial_number = 0;\n"
      "\t\tpr_info(\"wls_bin: total_length=%u, serial_number=%u\\\\n\", total_length, serial_number);\n"
      "\t} else if (count >= 5 && strncmp(\"area:\", buf, 5) == 0) {\n"
@@ -513,7 +547,8 @@ FILE_EDITS = [
      "\t} else {\n"
      "\t\tfor (tmp_serial = 0;\n"
      "\t\t     (size_t)tmp_serial * MAX_STR_LEN < count &&\n"
-     "\t\t     (size_t)serial_number * MAX_STR_LEN < total_length;\n"
+     "\t\t     (size_t)serial_number * MAX_STR_LEN < total_length &&\n"
+     "\t\t     serial_number <= U8_MAX;\n"
      "\t\t     ++tmp_serial, ++serial_number) {\n"
      "\t\t\tsize_t off = (size_t)tmp_serial * MAX_STR_LEN;\n"
      "\t\t\tsize_t rem_buf = count - off;\n"
@@ -523,12 +558,16 @@ FILE_EDITS = [
      "\t\t\t\trc = write_wls_bin_prop_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],\n"
      "\t\t\t\t\t\t\tXM_PROP_WLS_BIN,\n"
      "\t\t\t\t\t\t\ttotal_length,\n"
-     "\t\t\t\t\t\t\tserial_number,\n"
+     "\t\t\t\t\t\t\t(u8)serial_number,\n"
      "\t\t\t\t\t\t\tfw_area,\n"
      "\t\t\t\t\t\t\t(const u8 *)buf + off,\n"
      "\t\t\t\t\t\t\tchunk);\n"
      "\t\t\t\tif (rc == 0)\n"
      "\t\t\t\t\tbreak;\n"
+     "\t\t\t}\n"
+     "\t\t\tif (rc < 0) {\n"
+     "\t\t\t\tmutex_unlock(&k618_wls_bin_lock);\n"
+     "\t\t\t\treturn rc;\n"
      "\t\t\t}\n"
      "\t\t}\n"
      "\t}\n"
@@ -599,17 +638,54 @@ FILE_EDITS = [
      re.compile(r"\tbcdev->battery_class\.class_groups = battery_class_groups;\n"),
      "\tbcdev->battery_class.class_groups = k618_charger_is_ishtar() ?\n"
      "\t\tk618_battery_class_ultra_groups : battery_class_groups;\n"),
-    # Cancel all remaining work items on battery_chg_remove to avoid teardown UAF.
+    # Unregister sysfs/notifiers/GLINK client before canceling work items on remove to avoid teardown UAF.
     ("drivers/power/supply/qti_battery_charger.c",
-     re.compile(r"(\tcancel_work_sync\(&bcdev->subsys_up_work\);\n)"
-                r"(\tclass_unregister\(&bcdev->battery_class\);\n)"),
-     r"\1"
+     re.compile(r"\tcancel_work_sync\(&bcdev->subsys_up_work\);\n"
+                r"\tclass_unregister\(&bcdev->battery_class\);\n"
+                r"\tunregister_reboot_notifier\(&bcdev->reboot_notifier\);\n"
+                r"\tunregister_reboot_notifier\(&bcdev->shutdown_notifier\);\n"
+                r"\trc = pmic_glink_unregister_client\(bcdev->client\);\n"
+                r"\tif \(rc < 0\)\n"
+                r"\t\tpr_err\(\"Error unregistering from pmic_glink, rc=%d\\n\", rc\);\n"),
+     "\tclass_unregister(&bcdev->battery_class);\n"
+     "\tunregister_reboot_notifier(&bcdev->reboot_notifier);\n"
+     "\tunregister_reboot_notifier(&bcdev->shutdown_notifier);\n"
+     "\trc = pmic_glink_unregister_client(bcdev->client);\n"
+     "\tif (rc < 0)\n"
+     "\t\tpr_err(\"Error unregistering from pmic_glink, rc=%d\\\\n\", rc);\n"
+     "\tcancel_work_sync(&bcdev->subsys_up_work);\n"
      "\tcancel_work_sync(&bcdev->battery_check_work);\n"
      "\tcancel_work_sync(&bcdev->usb_type_work);\n"
      "\tcancel_delayed_work_sync(&bcdev->charger_debug_info_print_work);\n"
      "\tcancel_delayed_work_sync(&bcdev->batt_update_work);\n"
-     "\tcancel_delayed_work_sync(&bcdev->xm_prop_change_work);\n"
+     "\tcancel_delayed_work_sync(&bcdev->xm_prop_change_work);\n"),
+    # Filter unsolicited firmware "battery_report" push before length-based BC_XM_STATUS_GET branches,
+    # and protect wireless_chip_fw_version copies under k618_str_lock.
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"(\tcase BC_XM_STATUS_GET:\n\t\tpst = &bcdev->psy_list\[PSY_TYPE_XM\];\n\n)"
+                r"(\t\t/\* Handle digest response uniquely as it's a string \*/\n)"),
+     r"\1"
+     "\t\tif (len >= sizeof(struct pmic_glink_hdr) + 14 &&\n"
+     "\t\t    !strncmp((const char *)data + sizeof(struct pmic_glink_hdr),\n"
+     "\t\t\t     \"battery_report\", 14)) {\n"
+     "\t\t\tpr_debug(\"battery_report from the firmware (%zu bytes) dropped\\\\n\", len);\n"
+     "\t\t\tbreak;\n"
+     "\t\t}\n"
      r"\2"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\t\tif \(len == sizeof\(\*wireless_chip_fw_resp_msg\)\) \{\n"
+                r"\t\t\tmemcpy\(bcdev->wireless_chip_fw_version, wireless_chip_fw_resp_msg->version, WIRELESS_CHIP_FW_VERSION_LEN\);\n"
+                r"\t\t\tack_set = true;\n"
+                r"\t\t\tbreak;\n"
+                r"\t\t\}\n"),
+     "\t\tif (len == sizeof(*wireless_chip_fw_resp_msg)) {\n"
+     "\t\t\tunsigned long flags;\n\n"
+     "\t\t\tspin_lock_irqsave(&k618_str_lock, flags);\n"
+     "\t\t\tmemcpy(bcdev->wireless_chip_fw_version, wireless_chip_fw_resp_msg->version, WIRELESS_CHIP_FW_VERSION_LEN);\n"
+     "\t\t\tspin_unlock_irqrestore(&k618_str_lock, flags);\n"
+     "\t\t\tack_set = true;\n"
+     "\t\t\tbreak;\n"
+     "\t\t}\n"),
     # Fix duplicate ref_clk lookup in phy-msm-snps-eusb2.c (leaving ref_clk_src NULL and
     # causing "unsupported ref_clk_freq:0" on non-fw-managed Kalama).
     ("drivers/usb/phy/phy-msm-snps-eusb2.c",
@@ -757,6 +833,119 @@ FILE_EDITS = [
      re.compile(r"\tnaddr = of_n_addr_cells\(np\);\n\tnsize = of_n_size_cells\(np\);\n"),
      "\tnaddr = k618_of_cells(np, \"#address-cells\", 1);\n"
      "\tnsize = k618_of_cells(np, \"#size-cells\", 1);\n"),
+    # Sync qbt_handler.c fd_active_low fix into active SoC build: of_get_named_gpio() drops
+    # GPIO_ACTIVE_LOW, so parse the DT phandle flags directly.
+    ("drivers/soc/qcom/qbt_handler.c",
+     re.compile(r"\tgpio = of_get_named_gpio\(pdev->dev\.of_node, \"qcom,finger-detect-gpio\", 0\);\n"
+                r"\tfd_desc = gpio_is_valid\(gpio\) \? gpio_to_desc\(gpio\) : NULL;\n"
+                r"\tif \(gpio < 0\) \{\n"
+                r"\t\tpr_err\(\"failed to get gpio flags\\n\"\);\n"
+                r"\t\tdrvdata->is_wuhb_connected = 0;\n"
+                r"\t\tgoto end;\n"
+                r"\t\}\n\n"
+                r"\tdrvdata->is_wuhb_connected = 1;\n"
+                r"\tdrvdata->fd_gpio\.gpio = gpio;\n"
+                r"\tdrvdata->fd_gpio\.active_low = fd_desc && gpiod_is_active_low\(fd_desc\);\n"),
+     "\t{\n"
+     "\t\tstruct of_phandle_args k618_args;\n"
+     "\t\tbool fd_active_low = false;\n\n"
+     "\t\tgpio = of_get_named_gpio(pdev->dev.of_node, \"qcom,finger-detect-gpio\", 0);\n"
+     "\t\tif (gpio < 0) {\n"
+     "\t\t\tpr_err(\"failed to get gpio flags\\\\n\");\n"
+     "\t\t\tdrvdata->is_wuhb_connected = 0;\n"
+     "\t\t\tgoto end;\n"
+     "\t\t}\n"
+     "\t\tif (!of_parse_phandle_with_args(pdev->dev.of_node, \"qcom,finger-detect-gpio\",\n"
+     "\t\t\t\t\t\t\"#gpio-cells\", 0, &k618_args)) {\n"
+     "\t\t\tif (k618_args.args_count >= 2)\n"
+     "\t\t\t\tfd_active_low = !!(k618_args.args[1] & 1U); /* GPIO_ACTIVE_LOW */\n"
+     "\t\t\tof_node_put(k618_args.np);\n"
+     "\t\t}\n"
+     "\t\t(void)fd_desc;\n"
+     "\t\tdrvdata->is_wuhb_connected = 1;\n"
+     "\t\tdrvdata->fd_gpio.gpio = gpio;\n"
+     "\t\tdrvdata->fd_gpio.active_low = fd_active_low;\n"
+     "\t}\n"),
+    # memory_dump_v2: prevent unsigned underflow on free_size and release CMA/memremap on error paths.
+    ("drivers/soc/qcom/memory_dump_v2.c",
+     re.compile(r"\tstruct page \*pages;\n"
+                r"\tsize_t need;\n"),
+     "\tstruct page *pages = NULL;\n"
+     "\tsize_t need = 0;\n"),
+    ("drivers/soc/qcom/memory_dump_v2.c",
+     re.compile(r"\tphys_addr = rmem->base;\n"
+                r"\tmemdump_vaddr = memremap\(phys_addr, used_size, MEMREMAP_WB\);\n"
+                r"\tif \(!memdump_vaddr\)\n"
+                r"\t\treturn -ENOMEM;\n\n"
+                r"\tmemset\(memdump_vaddr, 0x0, used_size\);\n\n"
+                r"\tret = init_memory_dump\(memdump_vaddr, phys_addr\);\n"
+                r"\tif \(ret\) \{\n"
+                r"\t\tdev_err\(&pdev->dev, \"Memory Dump table set up is failed\\n\"\);\n"
+                r"\t\treturn ret;\n"
+                r"\t\}\n"),
+     "\tphys_addr = rmem->base;\n"
+     "\tmemdump_vaddr = memremap(phys_addr, used_size, MEMREMAP_WB);\n"
+     "\tif (!memdump_vaddr) {\n"
+     "\t\tif (cma && pages)\n"
+     "\t\t\tcma_release(cma, pages, need >> PAGE_SHIFT);\n"
+     "\t\treturn -ENOMEM;\n"
+     "\t}\n\n"
+     "\tmemset(memdump_vaddr, 0x0, used_size);\n\n"
+     "\tret = init_memory_dump(memdump_vaddr, phys_addr);\n"
+     "\tif (ret) {\n"
+     "\t\tdev_err(&pdev->dev, \"Memory Dump table set up is failed\\\\n\");\n"
+     "\t\tmemunmap(memdump_vaddr);\n"
+     "\t\tif (cma && pages)\n"
+     "\t\t\tcma_release(cma, pages, need >> PAGE_SHIFT);\n"
+     "\t\treturn ret;\n"
+     "\t}\n"),
+    ("drivers/soc/qcom/memory_dump_v2.c",
+     re.compile(r"\tfree_size = rmem->size - used_size;\n"
+                r"\tif \(free_size > 0 && cma\)\n"
+                r"\t\t/\* k618: a part the layout did not use goes back to the CMA area \*/\n"
+                r"\t\tcma_release\(cma, phys_to_page\(rmem->base \+ used_size\), free_size >> PAGE_SHIFT\);\n"
+                r"\telse if \(free_size > 0\)\n"
+                r"\t\tdynamic_mem_dump_free_rmem\(rmem->base \+ used_size, free_size\);\n\n"
+                r"\tret = qtee_shmbridge_register\(phys_addr, used_size, ns_vmids,\n"
+                r"\t\t\tns_vm_perms, 1, PERM_READ\|PERM_WRITE, &shm_bridge_handle\);\n"
+                r"\tif \(ret\) \{\n"
+                r"\t\tdev_err\(&pdev->dev, \"Failed to create shm bridge\.ret=%d\\n\", ret\);\n"
+                r"\t\treturn ret;\n"
+                r"\t\}\n\n"
+                r"\tret = qcom_scm_assign_dump_table_region\(1, phys_addr, used_size\);\n"
+                r"\tif \(ret\) \{\n"
+                r"\t\tret = init_memdump_imem_area\(used_size\);\n"
+                r"\t\tif \(ret\) \{\n"
+                r"\t\t\tqtee_shmbridge_deregister\(shm_bridge_handle\);\n"
+                r"\t\t\treturn ret;\n"
+                r"\t\t\}\n"
+                r"\t\}\n"),
+     "\tfree_size = rmem->size > used_size ? rmem->size - used_size : 0;\n"
+     "\tif (free_size > 0 && cma)\n"
+     "\t\t/* k618: a part the layout did not use goes back to the CMA area */\n"
+     "\t\tcma_release(cma, phys_to_page(rmem->base + used_size), free_size >> PAGE_SHIFT);\n"
+     "\telse if (free_size > 0)\n"
+     "\t\tdynamic_mem_dump_free_rmem(rmem->base + used_size, free_size);\n\n"
+     "\tret = qtee_shmbridge_register(phys_addr, used_size, ns_vmids,\n"
+     "\t\t\tns_vm_perms, 1, PERM_READ|PERM_WRITE, &shm_bridge_handle);\n"
+     "\tif (ret) {\n"
+     "\t\tdev_err(&pdev->dev, \"Failed to create shm bridge.ret=%d\\\\n\", ret);\n"
+     "\t\tmemunmap(memdump_vaddr);\n"
+     "\t\tif (cma && pages && used_size)\n"
+     "\t\t\tcma_release(cma, pages, min(need, used_size) >> PAGE_SHIFT);\n"
+     "\t\treturn ret;\n"
+     "\t}\n\n"
+     "\tret = qcom_scm_assign_dump_table_region(1, phys_addr, used_size);\n"
+     "\tif (ret) {\n"
+     "\t\tret = init_memdump_imem_area(used_size);\n"
+     "\t\tif (ret) {\n"
+     "\t\t\tqtee_shmbridge_deregister(shm_bridge_handle);\n"
+     "\t\t\tmemunmap(memdump_vaddr);\n"
+     "\t\t\tif (cma && pages && used_size)\n"
+     "\t\t\t\tcma_release(cma, pages, min(need, used_size) >> PAGE_SHIFT);\n"
+     "\t\t\treturn ret;\n"
+     "\t\t}\n"
+     "\t}\n"),
     # Preserve raw qcom_scm_io_readl() error code in qcom_cpuss_sleep_stats instead of masking it as -EINVAL.
     ("drivers/soc/qcom/qcom_cpuss_sleep_stats.c",
      re.compile(r"(\t+ret = qcom_scm_io_readl\(addr, &val\);\n)"
@@ -881,6 +1070,8 @@ struct k618_batt_spec_msg {
 	u8			pad[2];
 };
 static_assert(sizeof(struct k618_batt_spec_msg) == 468);
+
+static DEFINE_SPINLOCK(k618_str_lock);
 """
 
 K618_BATT_STR_FIELDS = """\tchar\t\t\tk618_wls_tx_uuid[K618_WLS_TX_UUID_LEN + 1];
@@ -891,35 +1082,60 @@ K618_BATT_STR_FIELDS = """\tchar\t\t\tk618_wls_tx_uuid[K618_WLS_TX_UUID_LEN + 1]
 
 K618_BATT_STR_HANDLE = """\t\tif (len == sizeof(struct k618_wls_tx_uuid_msg)) {
 \t\t\tstruct k618_wls_tx_uuid_msg *msg = data;
+\t\t\tunsigned long flags;
 
-\t\t\tmemcpy(bcdev->k618_wls_tx_uuid, msg->uuid, K618_WLS_TX_UUID_LEN);
-\t\t\tbcdev->k618_wls_tx_uuid[K618_WLS_TX_UUID_LEN] = '\\0';
-\t\t\tack_set = true;
-\t\t\tbreak;
+\t\t\tif (msg->property_id == XM_PROP_WIRELESS_TX_UUID) {
+\t\t\t\tif (msg->ret_code) {
+\t\t\t\t\tpr_err("Error in response for prop_id %u, rc=%d\\n",
+\t\t\t\t\t       msg->property_id, (int)msg->ret_code);
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t\tspin_lock_irqsave(&k618_str_lock, flags);
+\t\t\t\tmemcpy(bcdev->k618_wls_tx_uuid, msg->uuid, K618_WLS_TX_UUID_LEN);
+\t\t\t\tbcdev->k618_wls_tx_uuid[K618_WLS_TX_UUID_LEN] = '\\0';
+\t\t\t\tspin_unlock_irqrestore(&k618_str_lock, flags);
+\t\t\t\tack_set = true;
+\t\t\t\tbreak;
+\t\t\t}
 \t\t}
 \t\tif (len == sizeof(struct k618_batt_device_name_msg)) {
 \t\t\tstruct k618_batt_device_name_msg *msg = data;
+\t\t\tunsigned long flags;
 
-\t\t\tmemcpy(bcdev->k618_batt_device_name, msg->name, K618_BATT_DEVICE_NAME_LEN);
-\t\t\tbcdev->k618_batt_device_name[K618_BATT_DEVICE_NAME_LEN] = '\\0';
-\t\t\tack_set = true;
-\t\t\tbreak;
+\t\t\tif (msg->property_id == XM_PROP_BATT_DEVICE_NAME) {
+\t\t\t\tspin_lock_irqsave(&k618_str_lock, flags);
+\t\t\t\tmemcpy(bcdev->k618_batt_device_name, msg->name, K618_BATT_DEVICE_NAME_LEN);
+\t\t\t\tbcdev->k618_batt_device_name[K618_BATT_DEVICE_NAME_LEN] = '\\0';
+\t\t\t\tspin_unlock_irqrestore(&k618_str_lock, flags);
+\t\t\t\tack_set = true;
+\t\t\t\tbreak;
+\t\t\t}
 \t\t}
 \t\tif (len == sizeof(struct k618_batt_sn_msg)) {
 \t\t\tstruct k618_batt_sn_msg *msg = data;
+\t\t\tunsigned long flags;
 
-\t\t\tmemcpy(bcdev->k618_batt_sn, msg->data, K618_BATT_SN_LEN);
-\t\t\tbcdev->k618_batt_sn[K618_BATT_SN_LEN] = '\\0';
-\t\t\tack_set = true;
-\t\t\tbreak;
+\t\t\tif (msg->property_id == XM_PROP_BATT_SN) {
+\t\t\t\tspin_lock_irqsave(&k618_str_lock, flags);
+\t\t\t\tmemcpy(bcdev->k618_batt_sn, msg->data, K618_BATT_SN_LEN);
+\t\t\t\tbcdev->k618_batt_sn[K618_BATT_SN_LEN] = '\\0';
+\t\t\t\tspin_unlock_irqrestore(&k618_str_lock, flags);
+\t\t\t\tack_set = true;
+\t\t\t\tbreak;
+\t\t\t}
 \t\t}
 \t\tif (len == sizeof(struct k618_batt_spec_msg)) {
 \t\t\tstruct k618_batt_spec_msg *msg = data;
+\t\t\tunsigned long flags;
 
-\t\t\tmemcpy(bcdev->k618_batt_spec, msg->data, K618_BATT_SPEC_LEN);
-\t\t\tbcdev->k618_batt_spec[K618_BATT_SPEC_LEN] = '\\0';
-\t\t\tack_set = true;
-\t\t\tbreak;
+\t\t\tif (msg->property_id == XM_PROP_BATT_SPEC) {
+\t\t\t\tspin_lock_irqsave(&k618_str_lock, flags);
+\t\t\t\tmemcpy(bcdev->k618_batt_spec, msg->data, K618_BATT_SPEC_LEN);
+\t\t\t\tbcdev->k618_batt_spec[K618_BATT_SPEC_LEN] = '\\0';
+\t\t\t\tspin_unlock_irqrestore(&k618_str_lock, flags);
+\t\t\t\tack_set = true;
+\t\t\t\tbreak;
+\t\t\t}
 \t\t}
 """
 
@@ -960,6 +1176,8 @@ static ssize_t wireless_tx_uuid_show(const struct class *c,
 						battery_class);
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
 	struct k618_wls_tx_uuid_msg req_msg = { { 0 } };
+	char tmp[K618_WLS_TX_UUID_LEN + 1];
+	unsigned long flags;
 	int rc;
 
 	req_msg.hdr.owner = MSG_OWNER_BC;
@@ -971,7 +1189,10 @@ static ssize_t wireless_tx_uuid_show(const struct class *c,
 	if (rc < 0)
 		return rc;
 
-	return scnprintf(buf, PAGE_SIZE, "%s\n", bcdev->k618_wls_tx_uuid);
+	spin_lock_irqsave(&k618_str_lock, flags);
+	strscpy(tmp, bcdev->k618_wls_tx_uuid, sizeof(tmp));
+	spin_unlock_irqrestore(&k618_str_lock, flags);
+	return scnprintf(buf, PAGE_SIZE, "%s\n", tmp);
 }
 static CLASS_ATTR_RO(wireless_tx_uuid);
 
@@ -983,11 +1204,14 @@ static ssize_t wireless_version_forcit_show(const struct class *c,
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
 	struct wireless_chip_fw_msg req_msg = { { 0 } };
 	char ver[WIRELESS_CHIP_FW_VERSION_LEN + 2] = { 0 };
-	int rc, tries = 0;
+	unsigned long flags;
+	int rc = 0, tries = 0;
 
 	do {
-		if (tries > 0)
-			msleep(200);
+		if (tries > 0) {
+			if (msleep_interruptible(200))
+				return -ERESTARTSYS;
+		}
 		memset(&req_msg, 0, sizeof(req_msg));
 		req_msg.hdr.owner = MSG_OWNER_BC;
 		req_msg.hdr.type = MSG_TYPE_REQ_RESP;
@@ -997,11 +1221,14 @@ static ssize_t wireless_version_forcit_show(const struct class *c,
 		rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
 		if (rc < 0)
 			break;
+		spin_lock_irqsave(&k618_str_lock, flags);
 		scnprintf(ver, sizeof(ver), "%.*s\n",
 			  WIRELESS_CHIP_FW_VERSION_LEN, bcdev->wireless_chip_fw_version);
+		spin_unlock_irqrestore(&k618_str_lock, flags);
 	} while (!strncmp(ver, "updating", 8) && ++tries < 150);
 
-	if (!strncmp(ver, "00.00.00.00", 11) || strstr(ver, "fe"))
+	if (rc < 0 || !ver[0] || !strncmp(ver, "updating", 8) ||
+	    !strncmp(ver, "00.00.00.00", 11) || strstr(ver, "fe"))
 		return scnprintf(buf, PAGE_SIZE, "fail\n");
 	return scnprintf(buf, PAGE_SIZE, "pass\n");
 }
@@ -1014,6 +1241,8 @@ static ssize_t batt_sn_show(const struct class *c,
 						battery_class);
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
 	struct k618_batt_sn_msg req_msg = { { 0 } };
+	char tmp[K618_BATT_SN_LEN + 1];
+	unsigned long flags;
 	int rc;
 
 	req_msg.hdr.owner = MSG_OWNER_BC;
@@ -1025,7 +1254,10 @@ static ssize_t batt_sn_show(const struct class *c,
 	if (rc < 0)
 		return rc;
 
-	return scnprintf(buf, PAGE_SIZE, "%s\n", bcdev->k618_batt_sn);
+	spin_lock_irqsave(&k618_str_lock, flags);
+	strscpy(tmp, bcdev->k618_batt_sn, sizeof(tmp));
+	spin_unlock_irqrestore(&k618_str_lock, flags);
+	return scnprintf(buf, PAGE_SIZE, "%s\n", tmp);
 }
 static CLASS_ATTR_RO(batt_sn);
 
@@ -1076,6 +1308,9 @@ static ssize_t batt_spec_show(const struct class *c,
 						battery_class);
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
 	struct k618_batt_spec_msg *req_msg;
+	char *tmp;
+	unsigned long flags;
+	ssize_t len;
 	int rc;
 
 	req_msg = kzalloc(sizeof(*req_msg), GFP_KERNEL);
@@ -1092,7 +1327,15 @@ static ssize_t batt_spec_show(const struct class *c,
 	if (rc < 0)
 		return rc;
 
-	return scnprintf(buf, PAGE_SIZE, "%s\n", bcdev->k618_batt_spec);
+	tmp = kmalloc(K618_BATT_SPEC_LEN + 1, GFP_KERNEL);
+	if (!tmp)
+		return -ENOMEM;
+	spin_lock_irqsave(&k618_str_lock, flags);
+	strscpy(tmp, bcdev->k618_batt_spec, K618_BATT_SPEC_LEN + 1);
+	spin_unlock_irqrestore(&k618_str_lock, flags);
+	len = scnprintf(buf, PAGE_SIZE, "%s\n", tmp);
+	kfree(tmp);
+	return len;
 }
 
 static ssize_t batt_spec_store(const struct class *c,
@@ -1131,6 +1374,8 @@ static ssize_t batt_device_name_show(const struct class *c,
 						battery_class);
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
 	struct k618_batt_device_name_msg req_msg = { { 0 } };
+	char tmp[K618_BATT_DEVICE_NAME_LEN + 1];
+	unsigned long flags;
 	int rc;
 
 	req_msg.hdr.owner = MSG_OWNER_BC;
@@ -1142,7 +1387,10 @@ static ssize_t batt_device_name_show(const struct class *c,
 	if (rc < 0)
 		return rc;
 
-	return scnprintf(buf, PAGE_SIZE, "%s\n", bcdev->k618_batt_device_name);
+	spin_lock_irqsave(&k618_str_lock, flags);
+	strscpy(tmp, bcdev->k618_batt_device_name, sizeof(tmp));
+	spin_unlock_irqrestore(&k618_str_lock, flags);
+	return scnprintf(buf, PAGE_SIZE, "%s\n", tmp);
 }
 static CLASS_ATTR_RO(batt_device_name);
 '''
@@ -1538,7 +1786,10 @@ INSERTS = [
      K618_BATT_STR_FIELDS, "after"),
     ("drivers/power/supply/qti_battery_charger.c",
      "\t\tif (len == sizeof(*wireless_chip_fw_resp_msg)) {\n"
+     "\t\t\tunsigned long flags;\n\n"
+     "\t\t\tspin_lock_irqsave(&k618_str_lock, flags);\n"
      "\t\t\tmemcpy(bcdev->wireless_chip_fw_version, wireless_chip_fw_resp_msg->version, WIRELESS_CHIP_FW_VERSION_LEN);\n"
+     "\t\t\tspin_unlock_irqrestore(&k618_str_lock, flags);\n"
      "\t\t\tack_set = true;\n"
      "\t\t\tbreak;\n"
      "\t\t}\n",
@@ -1849,6 +2100,28 @@ def port_mi_haptics(soc):
         1,
     )
     text = text.replace(
+        "\t\tif (rc < 0) {\n"
+        "\t\t\tdev_err(chip->dev, \"stop FIFO playing failed, rc=%d\\n\");\n",
+        "\t\tif (rc < 0) {\n"
+        "\t\t\tdev_err(chip->dev, \"stop FIFO playing failed, rc=%d\\n\", rc);\n",
+        1,
+    )
+    text = text.replace(
+        "\tif (chip->pbs_node)\n"
+        "\t\tof_node_put(chip->pbs_node);\n\n"
+        "\tunregister_hboost_event_notifier(&chip->hboost_nb);\n",
+        "\thrtimer_cancel(&g_mhaptic.delay_off_timer);\n"
+        "\thrtimer_cancel(&chip->hbst_off_timer);\n"
+        "\tif (chip->wls_psy) {\n"
+        "\t\tpower_supply_put(chip->wls_psy);\n"
+        "\t\tchip->wls_psy = NULL;\n"
+        "\t}\n"
+        "\tif (chip->pbs_node)\n"
+        "\t\tof_node_put(chip->pbs_node);\n\n"
+        "\tunregister_hboost_event_notifier(&chip->hboost_nb);\n",
+        1,
+    )
+    text = text.replace(
         "#if (defined CONFIG_TARGET_PRODUCT_SOCRATES) || (defined CONFIG_TARGET_PRODUCT_FUXI)\n"
         "\trc = haptics_set_vmax_mv(chip, 1400);\n"
         "#else\n"
@@ -1927,6 +2200,24 @@ def sync_ufs_mi(soc):
     return True
 
 
+SOC_REQUIRED_STATE = [
+    ("drivers/iommu/arm/arm-smmu/arm-smmu.c", "dev->driver == &arm_smmu_driver.driver"),
+    ("drivers/iommu/arm/arm-smmu/arm-smmu.c", "k618_of_cells(np, \"#address-cells\", 1)"),
+    ("drivers/iommu/qcom-iommu-util.c", "k618_of_cells(np, \"#address-cells\", 1)"),
+    ("drivers/power/supply/qti_battery_charger.c", "static DEFINE_SPINLOCK(k618_str_lock);"),
+    ("drivers/power/supply/qti_battery_charger.c", "k618_battery_class_ultra_groups"),
+    ("drivers/power/supply/qti_battery_charger.c", "msleep_interruptible(200)"),
+    ("drivers/power/supply/qti_battery_charger.c", "new_len > 256U * MAX_STR_LEN"),
+    ("drivers/clk/qcom/gdsc-regulator.c", "strcmp(sc->rdesc.name, \"disp_cc_mdss_core_gdsc\")"),
+    ("drivers/soc/qcom/qbt_handler.c", "of_parse_phandle_with_args"),
+    ("drivers/soc/qcom/memory_dump_v2.c", "rmem->size > used_size ? rmem->size - used_size : 0"),
+    ("drivers/pci/controller/pci-msm.c", "if (k618_small_dbi(dev) && num_buses > 2)"),
+    ("drivers/input/misc/qcom-hv-haptics.c", "hrtimer_cancel(&g_mhaptic.delay_off_timer);"),
+    ("drivers/soc/qcom/qcom_cpuss_sleep_stats.c", "scm io_readl %pa failed: %d"),
+    ("drivers/usb/repeater/repeater-qti-pmic-eusb2.c", "k618_eusb2_read_host_overrides"),
+]
+
+
 def main(argv):
     soc = argv[1].rstrip("/")
     changed = []
@@ -1947,6 +2238,21 @@ def main(argv):
     print(f"k618_fix618: {len(changed)} files changed")
     for c in changed[:40]:
         print("  ", c)
+    # Assert final state when running on the SoC tree so silent regex misses fail the build.
+    if os.path.isfile(os.path.join(soc, "drivers/power/supply/qti_battery_charger.c")):
+        bad = 0
+        for rel, needle in SOC_REQUIRED_STATE:
+            p = os.path.join(soc, rel)
+            if not os.path.isfile(p):
+                print(f"k618_fix618: ASSERT FAIL missing {rel}", file=sys.stderr)
+                bad += 1
+                continue
+            text = open(p, encoding="utf-8", errors="surrogateescape").read()
+            if needle not in text:
+                print(f"k618_fix618: ASSERT FAIL {rel} missing {needle!r}", file=sys.stderr)
+                bad += 1
+        if bad:
+            return 1
     return 0
 
 

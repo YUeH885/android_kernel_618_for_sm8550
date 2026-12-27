@@ -37,10 +37,21 @@ static bool comm_listed(void)
 	return false;
 }
 
-/* a listed process's failure: answered as loaded, and said so in the log now and then */
+static bool is_stock_module_path(const char *path)
+{
+	return !strncmp(path, "/vendor_dlkm/", 13) ||
+	       !strncmp(path, "/system_dlkm/", 13) ||
+	       !strncmp(path, "/vendor/lib/modules/", 20);
+}
+
+/*
+ * Only answer stock 5.15 partition ABI mismatches (-ENOEXEC) as loaded so
+ * unmodified vendor_modprobe.sh / system_dlkm_modprobe.sh complete boot and
+ * set vendor.all.modules.ready=1; real errors or other paths are never masked.
+ */
 static bool tolerate_listed(struct pt_regs *regs, const char *what, long ret)
 {
-	if (!comm_listed())
+	if (!comm_listed() || ret != -ENOEXEC || !is_stock_module_path(what))
 		return false;
 	comm_tolerated++;
 	regs->regs[0] = 0;

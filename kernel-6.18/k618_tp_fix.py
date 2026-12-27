@@ -5441,8 +5441,34 @@ EDITS += [
 ]
 
 
-CNSS_NAMES = """
+WLAN_HWID_H = """#ifndef K618_WLAN_HWID_H
+#define K618_WLAN_HWID_H
+
+#include <linux/kernel.h>
 #include <linux/of.h>
+#include <linux/string.h>
+
+/* Both cnss2 and kiwi_v2 load before Xiaomi's hwid.ko. */
+static inline u32 k618_wlan_hwid(const char *key)
+{
+	struct device_node *ch = of_find_node_by_path("/chosen");
+	const char *args, *p;
+	u32 value = 0;
+
+	if (ch && !of_property_read_string(ch, "bootargs", &args)) {
+		p = strstr(args, key);
+		if (p)
+			value = simple_strtoul(p + strlen(key), NULL, 0);
+	}
+	of_node_put(ch);
+	return value;
+}
+
+#endif
+"""
+
+CNSS_NAMES = """
+#include "k618_wlan_hwid.h"
 
 /*
  * k618: Xiaomi SM8550 board and regulatory files, matching stock 5.15 cnss2's
@@ -5459,25 +5485,13 @@ MODULE_PARM_DESC(regdb_name, "k618: regulatory database file in the chip's firmw
 
 static const char *k618_select_bdf_name(void)
 {
-	struct device_node *ch;
-	const char *args = NULL, *p;
-	u32 project = 0, hwid_val = 0, country;
+	u32 project, country;
 
 	if (k618_bdf_name && k618_bdf_name[0])
 		return k618_bdf_name;
 
-	ch = of_find_node_by_path("/chosen");
-	if (ch && !of_property_read_string(ch, "bootargs", &args) && args) {
-		p = strstr(args, "hwid.project=");
-		if (p)
-			project = simple_strtoul(p + strlen("hwid.project="), NULL, 0);
-		p = strstr(args, "hwid.hwid_value=");
-		if (p)
-			hwid_val = simple_strtoul(p + strlen("hwid.hwid_value="), NULL, 0);
-	}
-	of_node_put(ch);
-
-	country = hwid_val >> 20;
+	project = k618_wlan_hwid("hwid.project=");
+	country = k618_wlan_hwid("hwid.hwid_value=") >> 20;
 	switch (project) {
 	case 1: /* nuwa (Xiaomi 13 Pro) */
 		return country == 1 ? "bd_m2gl.elf" : "bd_m2.elf";
@@ -5499,7 +5513,23 @@ static const char *k618_select_bdf_name(void)
 }
 """
 
+WLAN_POLICY_UCFG = "wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_ucfg.c"
 EDITS += [
+    # Xiaomi's 5.15 ucfg_policy_mgr_psoc_open gates SBS on project mask 0x122.
+    # The shared kiwi_v2 INI enables it even on fuxi, which supports DBS only.
+    (WLAN_POLICY_UCFG,
+     '#include "wlan_mlme_api.h"\n',
+     '#include "wlan_mlme_api.h"\n'
+     '#include "k618_wlan_hwid.h"\n\n'
+     'static bool k618_wlan_supports_sbs(void)\n'
+     '{\n'
+     '\tu32 project = k618_wlan_hwid("hwid.project=");\n\n'
+     '\treturn project == 1 || project == 5 || project == 8;\n'
+     '}\n'),
+    (WLAN_POLICY_UCFG,
+     "\tcfg->sbs_enable =\n\t\tcfg_get(psoc, CFG_ENABLE_SBS);\n",
+     "\tcfg->sbs_enable = cfg_get(psoc, CFG_ENABLE_SBS) &&\n"
+     "\t\t\t  k618_wlan_supports_sbs();\n"),
     # cnss2 >= 6.5 reads the IOVA window only from a cnss_pci0_iommu_region_partition node
     # (iommu-addresses); the phone's DT has the 5.15 form, qcom,iommu-dma-addr-pool, in the
     # iommu-group node -> "Invalid SMMU size window" and cnss_pci_probe fails
@@ -5526,8 +5556,8 @@ EDITS += [
      "\t\treturn 0;\n"
      "\t}\n"),
     ("wlan/platform/cnss2/qmi.c",
-     "#define HDS_FILE_NAME\t\t\t\"hds.bin\"\n",
-     "#define HDS_FILE_NAME\t\t\t\"hds.bin\"\n" + CNSS_NAMES),
+     "#define HDS_FILE_NAME\t\t\t\"hds.bin\"\n#define CHIP_ID_GF_MASK",
+     "#define HDS_FILE_NAME\t\t\t\"hds.bin\"\n" + CNSS_NAMES + "#define CHIP_ID_GF_MASK"),
     ("wlan/platform/cnss2/qmi.c",
      "#ifndef OPLUS_FEATURE_WIFI_BDF\n"
      "//Modify for: multi projects using different bdf\n"
@@ -7091,6 +7121,7 @@ unsigned int k618_probe_flush(unsigned int spin_ms);
 
 _K618_DIR = os.path.dirname(os.path.abspath(__file__))
 GENERATED = [("k618_oplus_stub.h", STUB_H),
+             ("wlan/platform/inc/k618_wlan_hwid.h", WLAN_HWID_H),
 
              ("display-drivers/msm/mi_disp_k618.c",
               open(os.path.join(_K618_DIR, "k618_mi_disp.c"), encoding="utf-8").read()),

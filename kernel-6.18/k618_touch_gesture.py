@@ -67,7 +67,7 @@ EDITS = [
      "\tif (!active_panel && info->dev && info->dev->of_node)\n"
      "\t\tfts_ts_check_panel(info->dev->of_node);\n"
      "\tif (!active_panel) {\n"
-     "\t\tif (k618_panel_tries++ < 5) {\n"
+     "\t\tif (k618_panel_tries++ < 30) {\n"
      "\t\t\tlogError(1, \"%s k618: no panel yet, panel events retried in 5 s\\n\", tag);\n"
      "\t\t\tschedule_delayed_work(&k618_panel_dw, msecs_to_jiffies(5000));\n"
      "\t\t} else {\n"
@@ -105,6 +105,7 @@ EDITS = [
      "\t/* unregister the device */\n",
      "#if defined(CONFIG_DRM)\n"
      "\tcancel_delayed_work_sync(&k618_panel_dw);\n"
+     "\tk618_panel_tries = 0;\n"
      "\tif (active_panel && info->notifier_cookie)\n"
      "\t\tpanel_event_notifier_unregister(info->notifier_cookie);\n"
      "\tinfo->notifier_cookie = NULL;\n"

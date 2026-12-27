@@ -122,6 +122,9 @@ EDITS = [
      "\n"
      "static int fts_ts_check_panel(struct device_node *np)\n{\n"),
     ("fts_spi/fts.c",
+     "\tstruct device_node *node;\n\tstruct drm_panel *panel;\n\n\tcount = of_count_phandle_with_args(np, \"panel\", NULL);\n\tif (count <= 0)\n\t\treturn -ENODEV;\n",
+     "\tstruct device_node *node;\n\tstruct drm_panel *panel = ERR_PTR(-ENODEV);\n\n\tcount = of_count_phandle_with_args(np, \"panel\", NULL);\n\tif (count < 0)\n\t\tcount = 0;\n"),
+    ("fts_spi/fts.c",
      "\t\t} else {\n\t\t\tactive_panel = NULL;\n\t\t}\n\t}\n\n\treturn PTR_ERR(panel);\n}\n",
      "\t\t} else {\n\t\t\tactive_panel = NULL;\n\t\t}\n\t}\n\n"
      "\tactive_panel = k618_registered_panel();\t/* k618 devices */\n"

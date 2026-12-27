@@ -1645,6 +1645,8 @@ static void k618_cvp_icc_props(struct iris_hfi_device *device)
 		s += strlen(bus->name) + 1;
 		dprintk(CVP_WARN, \"k618: bus %s: %pOFn %d -> %pOFn %d\\n\",
 			bus->name, src, bus->master, dst, bus->slave);
+		of_node_put(src);
+		of_node_put(dst);
 	}
 	ic->name = kstrdup(\"interconnects\", GFP_KERNEL);
 	names->name = kstrdup(\"interconnect-names\", GFP_KERNEL);
@@ -1660,8 +1662,8 @@ static void k618_cvp_icc_props(struct iris_hfi_device *device)
 	}
 	if (of_add_property(np, names)) {
 		dprintk(CVP_ERR, \"k618: cannot add interconnect-names to %pOF\\n\", np);
-		kfree(names->name);
-		kfree(names);
+		of_remove_property(np, ic);
+		goto fail;
 	}
 	return;
 fail:
@@ -3744,6 +3746,10 @@ static int k618_ultra_pkt(struct cam_ois_ctrl_t *o_ctrl, struct cam_packet *csl_
 				o_ctrl->cam_ois_state);
 			return -EINVAL;
 		}
+		if (!csl_packet->num_cmd_buf) {
+			CAM_ERR(CAM_OIS, "k618: [CRM-OIS] aperture packet has no cmd_buf");
+			return -EINVAL;
+		}
 		CAM_DBG(CAM_OIS, "k618: [CRM-OIS] Received aperture mode packets");
 		slot = &(o_ctrl->k618_req_slot[req % ARRAY_SIZE(o_ctrl->k618_req_slot)]);
 		/* a slot left from a request 32 back is emptied first (stock appends to it) */
@@ -4540,6 +4546,10 @@ static int k618_park_pkt(struct cam_ois_ctrl_t *o_ctrl, struct cam_packet *csl_p
 		k618_park_deinit(o_ctrl);
 		return -EINVAL;
 	}
+	if (!csl_packet->num_cmd_buf) {
+		CAM_ERR(CAM_OIS, "k618: parklens packet has no cmd_buf");
+		return -EINVAL;
+	}
 	offset += (csl_packet->cmd_buf_offset / sizeof(uint32_t));
 	cmd_desc = (struct cam_cmd_buf_desc *)(offset);
 	o_ctrl->k618_pl_settings.request_id = 0;
@@ -5155,7 +5165,10 @@ static int k618_synx_v1_create(struct synx_private_ioctl_arg *k_ioctl,
 	if (rc)
 		return rc;
 	info.synx_obj = h_synx;
-	return k618_synx_v1_put(k_ioctl, &info, sizeof(info));
+	rc = k618_synx_v1_put(k_ioctl, &info, sizeof(info));
+	if (rc)
+		synx_release(session, h_synx);
+	return rc;
 }
 
 static int k618_synx_v1_signal(struct synx_private_ioctl_arg *k_ioctl,
@@ -5226,7 +5239,10 @@ static int k618_synx_v1_merge(struct synx_private_ioctl_arg *k_ioctl,
 	if (rc)
 		return rc;
 	info.merged = merged;
-	return k618_synx_v1_put(k_ioctl, &info, sizeof(info));
+	rc = k618_synx_v1_put(k_ioctl, &info, sizeof(info));
+	if (rc)
+		synx_release(session, merged);
+	return rc;
 }
 
 /* 5.15 used payload[0] only and had no timeout; 6.12 takes payload[2] as one, in ms */
@@ -5322,7 +5338,10 @@ static int k618_synx_v1_import(struct synx_private_ioctl_arg *k_ioctl,
 	if (synx_import(session, &params))
 		return -EINVAL;
 	info.new_synx_obj = new_h_synx;
-	return k618_synx_v1_put(k_ioctl, &info, sizeof(info));
+	rc = k618_synx_v1_put(k_ioctl, &info, sizeof(info));
+	if (rc)
+		synx_release(session, new_h_synx);
+	return rc;
 }
 
 static int k618_synx_v1_export(struct synx_private_ioctl_arg *k_ioctl,
@@ -5425,7 +5444,9 @@ EDITS += [
      "\tdprintk(SYNX_VERB, \"Enter pid: %d\\n\", current->pid);\n\tfilep->private_data = NULL;\n",
      "\tdprintk(SYNX_VERB, \"Enter pid: %d\\n\", current->pid);\n"
      "\t/* k618: a session from the start, as 5.15 made it (v1 user interface) */\n"
-     "\tfilep->private_data = k618_synx_v1_session();\n"),
+     "\tfilep->private_data = k618_synx_v1_session();\n"
+     "\tif (!filep->private_data)\n"
+     "\t\treturn -ENOMEM;\n"),
     # --- synx v1 4. 5.15 took any state above ACTIVE in a signal; 6.12's API check takes only
     # success, cancel and > 64, and refused the error state 3 (QEMU: SIGNAL -22, the object left
     # active and its waiters with it). 6.12's own signal path handles 3 (fence error -3, read back
@@ -5463,6 +5484,28 @@ EDITS += [
      "\t\t\tstatus > SYNX_STATE_SIGNALED_MAX ||\n"
      "\t\t\tstatus == SYNX_STATE_SIGNALED_ERROR ||\t/* k618: every client, as 5.15 */\n"
      "\t\t\tclient->k618_v1)) {"),
+    # --- synx: initialize h_synxs and reject unknown merge_n type (upstream 6.12 bug:
+    # unconditional kfree(h_synxs) on an uninitialized stack pointer when type != INDV_PARAMS)
+    ("synx-kernel/msm/synx/synx.c",
+     "static int synx_handle_merge_n(struct synx_private_ioctl_arg *k_ioctl,\n"
+     "\tstruct synx_session *session)\n"
+     "{\n"
+     "\tu32 *h_synxs;\n"
+     "\tint result = 0;\n",
+     "static int synx_handle_merge_n(struct synx_private_ioctl_arg *k_ioctl,\n"
+     "\tstruct synx_session *session)\n"
+     "{\n"
+     "\tu32 *h_synxs = NULL;\n"
+     "\tint result = -SYNX_INVALID;\n"),
+    # --- synx_util: drop kfree() of uninitialized entry in default branch (upstream 6.12 bug)
+    ("synx-kernel/msm/synx/synx_util.c",
+     "\tdefault:\n"
+     "\t\tdprintk(SYNX_ERR, \"invalid hash table selection\\n\");\n"
+     "\t\tkfree(entry);\n"
+     "\t\trc = -SYNX_INVALID;\n",
+     "\tdefault:\n"
+     "\t\tdprintk(SYNX_ERR, \"invalid hash table selection\\n\");\n"
+     "\t\trc = -SYNX_INVALID;\n"),
     # (The EVA node also binds each synx object to a CSL fence -- camera 13, k618_tp.sh's camera row.)
 ]
 
@@ -5517,7 +5560,7 @@ static const char *k618_select_bdf_name(void)
 		return k618_bdf_name;
 
 	project = k618_wlan_hwid("hwid.project=");
-	country = k618_wlan_hwid("hwid.hwid_value=") >> 20;
+	country = (k618_wlan_hwid("hwid.hwid_value=") >> 20) & 0xf;
 	switch (project) {
 	case 1: /* nuwa (Xiaomi 13 Pro) */
 		return country == 1 ? "bd_m2gl.elf" : "bd_m2.elf";
@@ -5708,7 +5751,7 @@ EDITS += [
      "\t\t\tcfg_get(psoc, CFG_EDCA_ENABLE_PARAM);\n",
      "\tedca_params->enable_edca_params =\n"
      "\t\t\tcfg_get(psoc, CFG_EDCA_ENABLE_PARAM);\n"
-     "\tif ((k618_wlan_hwid(\"hwid.hwid_value=\") >> 20) != 0)\n"
+     "\tif (((k618_wlan_hwid(\"hwid.hwid_value=\") >> 20) & 0xf) != 0)\n"
      "\t\tedca_params->enable_edca_params = false;\n"),
     # Fix NFC i2c_drv.c checking IRQ number with gpio_is_valid() (0 is valid GPIO but NO_IRQ),
     # which spams "vbat irq wake enabled/disabled failed" on every suspend/resume and calls
@@ -6352,6 +6395,10 @@ EDITS += [
      "\t/* Todo - optimize to use only one dummy netdev for all thread napis */\n"
      "\tqdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_nd);\n"
      "#endif\n"
+     "\tif (!dummy_nd) {\n"
+     "\t\tdp_err(\"Failed to allocate dummy netdev for rx_thread %u\", rx_thread->id);\n"
+     "\t\treturn;\n"
+     "\t}\n"
      "\tqdf_netif_napi_add(dummy_nd, &rx_thread->napi,\n"
      "\t\t\t   dp_rx_tm_thread_napi_poll, 64);\n"
      "\tqdf_napi_enable(&rx_thread->napi);\n"
@@ -6368,6 +6415,8 @@ EDITS += [
      "{\n"
      "\tstruct net_device *dummy_nd;\n\n"
      "\tdummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);\n"
+     "\tif (!dummy_nd)\n"
+     "\t\treturn;\n"
      "\tqdf_napi_disable(&rx_thread->napi);\n"
      "\tqdf_netif_napi_del(&rx_thread->napi);\n"
      "\tqdf_net_if_destroy_dummy_if((struct qdf_net_if *)dummy_nd);\n"
@@ -6864,6 +6913,11 @@ static const struct snd_soc_ops k618_spk_amp_be_ops = {
  * nodes unconditionally lets ASoC return -EPROBE_DEFER until cs35l41_dlkm binds every amp,
  * avoiding parallel-load races that would otherwise drop one or both speakers.
  */
+static void k618_put_of_node(void *data)
+{
+	of_node_put(data);
+}
+
 static void k618_link_spk_amps(struct device *dev, struct snd_soc_card *card)
 {
 	struct snd_soc_dai_link *link = NULL;
@@ -6891,7 +6945,12 @@ static void k618_link_spk_amps(struct device *dev, struct snd_soc_card *card)
 	for_each_compatible_node(np, NULL, \"cirrus,cs35l41\") {
 		if (!of_device_is_available(np) || i == n)
 			continue;
-		codecs[i].of_node = of_node_get(np);
+		of_node_get(np);
+		if (devm_add_action_or_reset(dev, k618_put_of_node, np)) {
+			of_node_put(np);
+			return;
+		}
+		codecs[i].of_node = np;
 		codecs[i].dai_name = \"cs35l41-pcm\";
 		i++;
 	}
@@ -7107,10 +7166,81 @@ EDITS += [
      "\t\t\tnapi_disable(&ep->sys->napi_tx);\n"
      "\t\t\tnetif_napi_del(&ep->sys->napi_tx);\n"
      "\t\t}\n"),
+    ("dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c",
+     "\t/* Delete NAPI TX object. */\n"
+     "\tif (ipa3_ctx->tx_napi_enable &&\n"
+     "\t\t(IPA_CLIENT_IS_PROD(sys_in->client)))\n"
+     "\t\tnetif_napi_del(&ep->sys->napi_tx);\n",
+     "\t/* Delete NAPI TX object only when actually registered on this pipe. */\n"
+     "\tif (ep->sys->napi_tx_enable) {\n"
+     "\t\tnapi_disable(&ep->sys->napi_tx);\n"
+     "\t\tnetif_napi_del(&ep->sys->napi_tx);\n"
+     "\t}\n"),
+    # eva515: use a true flexible array for rg_property_data so UBSAN_BOUNDS can stay enabled;
+    # keep exact wire packet sizes (+sizeof(u32) to offset sizeof(struct) shrinking by 4 bytes).
+    ("eva-kernel-515/msm/eva/cvp_hfi_helper.h",
+     "struct cvp_hfi_cmd_sys_set_property_packet {\n"
+     "\tu32 size;\n"
+     "\tu32 packet_type;\n"
+     "\tu32 num_properties;\n"
+     "\tu32 rg_property_data[1];\n"
+     "};\n",
+     "struct cvp_hfi_cmd_sys_set_property_packet {\n"
+     "\tu32 size;\n"
+     "\tu32 packet_type;\n"
+     "\tu32 num_properties;\n"
+     "\tu32 rg_property_data[];\n"
+     "};\n"),
+    ("eva-kernel-515/msm/eva/hfi_packetization.c",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\tsizeof(struct cvp_hfi_debug_config) + sizeof(u32);\n",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\tsizeof(struct cvp_hfi_debug_config) + 2 * sizeof(u32);\n"),
+    ("eva-kernel-515/msm/eva/hfi_packetization.c",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\tsizeof(u32);\n"
+     "\tpkt->packet_type = HFI_CMD_SYS_SET_PROPERTY;\n"
+     "\tpkt->num_properties = 1;\n"
+     "\tpkt->rg_property_data[0] = HFI_PROPERTY_SYS_CONFIG_COVERAGE;\n",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\t2 * sizeof(u32);\n"
+     "\tpkt->packet_type = HFI_CMD_SYS_SET_PROPERTY;\n"
+     "\tpkt->num_properties = 1;\n"
+     "\tpkt->rg_property_data[0] = HFI_PROPERTY_SYS_CONFIG_COVERAGE;\n"),
+    ("eva-kernel-515/msm/eva/hfi_packetization.c",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\tsizeof(u32);\n"
+     "\tpkt->packet_type = HFI_CMD_SYS_SET_PROPERTY;\n"
+     "\tpkt->num_properties = 1;\n"
+     "\tpkt->rg_property_data[0] = HFI_PROPERTY_SYS_IDLE_INDICATOR;\n",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\t2 * sizeof(u32);\n"
+     "\tpkt->packet_type = HFI_CMD_SYS_SET_PROPERTY;\n"
+     "\tpkt->num_properties = 1;\n"
+     "\tpkt->rg_property_data[0] = HFI_PROPERTY_SYS_IDLE_INDICATOR;\n"),
+    ("eva-kernel-515/msm/eva/hfi_packetization.c",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\tsizeof(struct cvp_hfi_cmd_sys_set_ubwc_config_packet_type)\n"
+     "\t\t+ sizeof(u32);\n",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\tsizeof(struct cvp_hfi_cmd_sys_set_ubwc_config_packet_type)\n"
+     "\t\t+ 2 * sizeof(u32);\n"),
+    ("eva-kernel-515/msm/eva/hfi_packetization.c",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\tsizeof(struct cvp_hfi_enable) + sizeof(u32);\n",
+     "\tpkt->size = sizeof(struct cvp_hfi_cmd_sys_set_property_packet) +\n"
+     "\t\tsizeof(struct cvp_hfi_enable) + 2 * sizeof(u32);\n"),
 ]
 
 
 EDITS += [
+    ("bt-kernel/include/btpower.h",
+     "struct platform_pwr_data {\n"
+     "\tstruct platform_device *pdev;\n",
+     "struct platform_pwr_data {\n"
+     "\tstruct platform_device *pdev;\n"
+     "\tstruct device_node *k618_orig_node;\n"
+     "\tstruct device_node *k618_child_node;\n"),
     ("bt-kernel/pwr/btpower.c",
      "\tperisec_cnss_bt_hw_disable_check(pwr_data);\n"
      "\n"
@@ -7123,43 +7253,69 @@ EDITS += [
      "\t\t}\n",
      """	perisec_cnss_bt_hw_disable_check(pwr_data);
 
-	/* Device compatibility: restore parent of_node on deferred probe retry. */
-	{
-		struct device_node *k618_orig_node = pdev->dev.of_node;
-		struct device_node *k618_child = NULL;
+	/* Device compatibility: select converged child node and restore on failure/remove. */
+	pwr_data->k618_orig_node = pdev->dev.of_node;
+	pwr_data->k618_child_node = NULL;
+	if (of_property_read_bool(pwr_data->k618_orig_node, "qcom,converged-dt")) {
+		int k618_sw = of_get_named_gpio(pwr_data->k618_orig_node,
+						"qcom,wlan-sw-ctrl-gpio", 0);
+		int k618_val;
+		const char *k618_want;
+		struct device_node *k618_it;
 
-		if (of_property_read_bool(k618_orig_node, "qcom,converged-dt")) {
-			int k618_sw = of_get_named_gpio(k618_orig_node, "qcom,wlan-sw-ctrl-gpio", 0);
-			int k618_val = k618_sw >= 0 ? gpio_get_value(k618_sw) : -1;
-			const char *k618_want = k618_val > 0 ? "bt_qca6490" : "bt_kiwi";
-			struct device_node *k618_it;
-
-			for_each_available_child_of_node(k618_orig_node, k618_it) {
-				if (!strcmp(k618_it->name, k618_want)) {
-					pr_info("%s: converged DT: %s (WLAN switch control %d)\\n",
-						__func__, k618_want, k618_val);
-					k618_child = k618_it;
-					pdev->dev.of_node = k618_child;
-					break;
-				}
+		if (k618_sw == -EPROBE_DEFER) {
+			ret = -EPROBE_DEFER;
+			goto free_pdata;
+		}
+		k618_val = k618_sw >= 0 ? gpio_get_value(k618_sw) : -1;
+		k618_want = k618_val > 0 ? "bt_qca6490" : "bt_kiwi";
+		for_each_available_child_of_node(pwr_data->k618_orig_node, k618_it) {
+			if (!strcmp(k618_it->name, k618_want)) {
+				pr_info("%s: converged DT: %s (WLAN switch control %d)\\n",
+					__func__, k618_want, k618_val);
+				pwr_data->k618_child_node = k618_it;
+				pdev->dev.of_node = pwr_data->k618_child_node;
+				break;
 			}
 		}
+	}
 
-		if (pdev->dev.of_node) {
-			ret = bt_power_populate_dt_pinfo(pdev);
-			if (ret < 0) {
-				if (k618_child) {
-					pdev->dev.of_node = k618_orig_node;
-					of_node_put(k618_child);
-				}
-				pr_err("%s, Failed to populate device tree info\\n",
-					__func__);
-				goto free_pdata;
-			}
+	if (pdev->dev.of_node) {
+		ret = bt_power_populate_dt_pinfo(pdev);
+		if (ret < 0) {
+			pr_err("%s, Failed to populate device tree info\\n",
+				__func__);
+			goto free_pdata;
 		}
 	}
 	if (pdev->dev.of_node) {
 """),
+    ("bt-kernel/pwr/btpower.c",
+     "free_pdata:\n"
+     "\tkfree(pwr_data);\n"
+     "\treturn ret;\n"
+     "}\n",
+     "free_pdata:\n"
+     "\tif (pwr_data->k618_child_node) {\n"
+     "\t\tpdev->dev.of_node = pwr_data->k618_orig_node;\n"
+     "\t\tof_node_put(pwr_data->k618_child_node);\n"
+     "\t\tpwr_data->k618_child_node = NULL;\n"
+     "\t}\n"
+     "\tkfree(pwr_data);\n"
+     "\treturn ret;\n"
+     "}\n"),
+    ("bt-kernel/pwr/btpower.c",
+     "\tif (pwr_data->is_multi_tech_soc_dt)\n"
+     "\t\tdestroy_workqueue(pwr_data->workq);\n"
+     "\tkfree(pwr_data);\n",
+     "\tif (pwr_data->is_multi_tech_soc_dt)\n"
+     "\t\tdestroy_workqueue(pwr_data->workq);\n"
+     "\tif (pwr_data->k618_child_node) {\n"
+     "\t\tpdev->dev.of_node = pwr_data->k618_orig_node;\n"
+     "\t\tof_node_put(pwr_data->k618_child_node);\n"
+     "\t\tpwr_data->k618_child_node = NULL;\n"
+     "\t}\n"
+     "\tkfree(pwr_data);\n"),
     ("bt-kernel/pwr/btpower.c",
      "int btpower_aop_mbox_init(struct platform_pwr_data *pdata)\n"
      "{\n"
@@ -7529,7 +7685,22 @@ REQUIRED_STATE = [
     ("audio-kernel/asoc/codecs/lpass-cdc/lpass-cdc-tx-macro.c", "qcom,tx-dmic-sample-rate", None),
     ("audio-kernel/asoc/codecs/lpass-cdc/lpass-cdc-va-macro.c", "qcom,va-dmic-sample-rate", None),
     ("synx-kernel/msm/synx/synx.c", "k_ioctl.id != SYNX_INITIALIZE_V3", None),
+    ("synx-kernel/msm/synx/synx.c", "u32 *h_synxs = NULL;", None),
+    ("synx-kernel/msm/synx/synx_util.c",
+     '\tdefault:\n\t\tdprintk(SYNX_ERR, "invalid hash table selection\\n");\n\t\trc = -SYNX_INVALID;\n\t}\n',
+     '\tdefault:\n\t\tkfree(entry);\n\t\tdprintk(SYNX_ERR, "invalid hash table selection\\n");'),
+    ("camera-kernel/drivers/cam_sensor_module/cam_ois/cam_ois_core.c", "aperture packet has no cmd_buf", None),
+    ("camera-kernel/drivers/cam_sensor_module/cam_ois/cam_ois_core.c", "parklens packet has no cmd_buf", None),
+    ("dataipa/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c", "Delete NAPI TX object only when actually registered", None),
+    ("bt-kernel/include/btpower.h", "k618_child_node", None),
     ("bt-kernel/pwr/btpower.c", "k618_orig_node", None),
+    ("eva-kernel-515/msm/eva/cvp_hfi_helper.h",
+     "struct cvp_hfi_cmd_sys_set_property_packet {\n\tu32 size;\n\tu32 packet_type;\n\tu32 num_properties;\n\tu32 rg_property_data[];\n};",
+     "struct cvp_hfi_cmd_sys_set_property_packet {\n\tu32 size;\n\tu32 packet_type;\n\tu32 num_properties;\n\tu32 rg_property_data[1];\n};"),
+    ("wlan/qcacld-3.0/components/dp/core/src/wlan_dp_rx_thread.c", "Failed to allocate dummy netdev", None),
+    ("wlan/platform/cnss2/qmi.c", '(k618_wlan_hwid("hwid.hwid_value=") >> 20) & 0xf', None),
+    ("wlan/qcacld-3.0/components/mlme/core/src/wlan_mlme_main.c", '(k618_wlan_hwid("hwid.hwid_value=") >> 20) & 0xf', None),
+    ("audio-kernel/asoc/kalama.c", "k618_put_of_node", None),
 ]
 
 

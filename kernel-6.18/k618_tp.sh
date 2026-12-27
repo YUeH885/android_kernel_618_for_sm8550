@@ -145,7 +145,8 @@ if [ "${FIX618:-1}" != 0 ]; then
 	for d in $TP/* $K618/vendor/nxp/opensource/driver $K618/vendor/st/opensource/driver \
 		 $K618/vendor/st/opensource/eSE-driver; do
 		[ -d "$d" ] || continue
-		python3 -I $K618_DIR/k618_fix618.py "$d" | sed "s|^|$(basename $d): |" | grep -v ': k618_fix618: 0 files changed' || true
+		out=$(python3 -I $K618_DIR/k618_fix618.py "$d") || exit 1
+		printf '%s\n' "$out" | sed "s|^|$(basename $d): |" | grep -v ': k618_fix618: 0 files changed' || true
 	done
 fi
 # The vendor configuration, as the techpacks have to see it. The kernel's autoconf.h has only the
@@ -203,6 +204,12 @@ for entry in "${REPOS[@]}"; do
 	[ -n "${CLEAN:-}" ] && find $D \( -name '*.o' -o -name '*.ko' -o -name '.*.cmd' -o -name '*.mod' \
 		-o -name '*.mod.c' -o -name 'modules.order' -o -name 'Module.symvers' \) -delete
 	start=$(date +%s)
+	# Exclude this repo's own previous symvers from KBUILD_EXTRA_SYMBOLS on incremental rebuilds.
+	CUR_SYMS=""
+	for sf in $SYMS; do
+		[ "$sf" = "$LOG/$name.symvers" ] && continue
+		CUR_SYMS="$CUR_SYMS $sf"
+	done
 	# CONFIG_ARCH_KALAMA: the chipset each Kbuild keys its configuration off.
 	# NOSTDINC_FLAGS (the kernel's own value is just -nostdinc, Makefile:542 and :1026) puts the soc
 	# tree's headers *before* the kernel's own, as the soc build itself does: both trees have
@@ -212,7 +219,7 @@ for entry in "${REPOS[@]}"; do
 	# wrapper passes them, and calling make directly does not
 	KBUILD_GENDWARFKSYMS_STABLE=1 make -C $W/common O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 M=$D modules -j$J \
 		KERNEL_SRC=$W/common KERNEL_ROOT=$W/common \
-		CONFIG_ARCH_KALAMA=y KBUILD_EXTRA_SYMBOLS="$SYMS" \
+		CONFIG_ARCH_KALAMA=y KBUILD_EXTRA_SYMBOLS="$CUR_SYMS" \
 		NOSTDINC_FLAGS="-nostdinc -I$S/include -I$S/include/uapi$EI" \
 		KCFLAGS="-Wno-error -include $TPCONF $defs" $vars > $LOG/$name.log 2>&1
 	rc=$?

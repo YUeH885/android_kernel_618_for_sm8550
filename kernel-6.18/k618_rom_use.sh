@@ -8,7 +8,7 @@
 # NIKO: the unpacked ROM, MADRID_ROOT: madrid's firmware.
 . "$(dirname "$(readlink -f "$0")")/env.sh"
 X=${NIKO:-$NB/nikohyper}/x
-M=${MADRID_ROOT:-$NB/madrid-OS4.0.24.0.XEOCNXM}
+M=${MADRID_ROOT:-$NB/madrid-OS4.0.100.4.XEOCNXM}
 N515=${NIKO:-$NB/nikohyper}
 out=$1
 shift

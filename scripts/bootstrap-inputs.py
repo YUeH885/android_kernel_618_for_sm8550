@@ -185,7 +185,7 @@ def firmware():
     if not stock_dlkm.exists() and not stock_dlkm.is_symlink():
         stock_dlkm.symlink_to('../nikohyper/x/vendor_dlkm_a', target_is_directory=True)
     madrid = ROOT / '.inputs/roms/madrid'
-    dest = ROOT / 'madrid-OS4.0.24.0.XEOCNXM'
+    dest = ROOT / 'madrid-OS4.0.100.4.XEOCNXM'
     unpack_vendor_modules(madrid / 'vendor_boot.img', dest / 'vendor_boot')
     for name in ['vendor_dlkm', 'system_dlkm']:
         unpack_modules(madrid / (name+'.img'), dest / name)

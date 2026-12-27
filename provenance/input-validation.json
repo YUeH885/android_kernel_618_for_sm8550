@@ -68,15 +68,15 @@
     },
     {
       "name": "madrid/vendor_boot",
-      "sha256": "363083282ae177afe6593399fad2cf11c0a8df9fcaad17b66e65e6b1f725be1d"
+      "sha256": "bccb8284e58d54291fe90e01b60b7839c055e51081b50e5c855c08c6721cd352"
     },
     {
       "name": "madrid/vendor_dlkm",
-      "sha256": "e9c6bb7d14181a007f858fd5e8252d9b46bb0717037eea17ce3d0aec6687959a"
+      "sha256": "7f1c3b1c2b0f54a6f016c6ade235f68bd37b362e657fefbddd8b4763ea9066e1"
     },
     {
       "name": "madrid/system_dlkm",
-      "sha256": "393b14d878fd16624477a3e81b2d3702186c120bd738701885c0a98f5c15caf3"
+      "sha256": "2adcb121c1abd64adcff4e53eb15c029da071fde066657b0af00b409073f503c"
     }
   ],
   "xiaomi_modules": 57,

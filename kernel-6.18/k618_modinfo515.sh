@@ -6,7 +6,7 @@
 # docs/PROVENANCE.en.md. NIKO: the unpacked ROM (x/ and vb/), MADRID_ROOT: madrid's firmware.
 . "$(dirname "$(readlink -f "$0")")/env.sh"
 N=${NIKO:-$NB/nikohyper}
-M=${MADRID_ROOT:-$NB/madrid-OS4.0.24.0.XEOCNXM}
+M=${MADRID_ROOT:-$NB/madrid-OS4.0.100.4.XEOCNXM}
 list=$1
 out=$2
 [ -r "$list" ] && [ -n "$out" ] || { echo "usage: $0 <list> <out>"; exit 2; }

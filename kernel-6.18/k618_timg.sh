@@ -162,7 +162,7 @@ fi
 XM=; BO=
 if [ -n "${MADRID:-}" ]; then
 	[ -n "$BA" ] || { echo "MADRID needs the batch (STAGE2=1, BATCH=1)"; exit 1; }
-	MR=${MADRID_ROOT:-$NB/madrid-OS4.0.24.0.XEOCNXM}
+	MR=${MADRID_ROOT:-$NB/madrid-OS4.0.100.4.XEOCNXM}
 	for m in $MADRID; do
 		f=$(find $MR/vendor_boot/ramdisk0/lib/modules $MR/vendor_dlkm/lib/modules \
 			$MR/system_dlkm/lib/modules -name "$m.ko" 2>/dev/null | head -1)

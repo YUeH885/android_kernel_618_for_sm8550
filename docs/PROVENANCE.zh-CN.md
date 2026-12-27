@@ -77,7 +77,7 @@ bash scripts/run-limited.sh bootstrap --check
 | 固定官方完整 OTA 下载 | 提取的分区 | 用途 |
 |:--|:--|:--|
 | [nuwa OS3.0.311.0.WMBCNXM](https://bigota.d.miui.com/OS3.0.311.0.WMBCNXM/nuwa-ota_full-OS3.0.311.0.WMBCNXM-user-16.0-0113895944.zip) | `init_boot`, `vendor_boot`, `vendor_dlkm` | 通用 / vendor ramdisk、设备模块与加载清单 |
-| [madrid OS4.0.24.0.XEOCNXM](https://bigota.d.miui.com/OS4.0.24.0.XEOCNXM/madrid-ota_full-OS4.0.24.0.XEOCNXM-user-17.0-81ece9ec12.zip) | `vendor_boot`, `vendor_dlkm`, `system_dlkm` | 选用的小米 6.18 模块及对应分区内容 |
+| [madrid OS4.0.100.4.XEOCNXM](https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.100.4.XEOCNXM/madrid-ota_full-OS4.0.100.4.XEOCNXM-user-17.0-24f0d3274e.zip) | `vendor_boot`, `vendor_dlkm`, `system_dlkm` | 选用的小米 6.18 模块及对应分区内容 |
 
 
 入口按 HTTP Range 下载所需 payload 数据，核对操作与最终分区哈希，再用 mkbootimg / lz4 / cpio / fsck.erofs 提取所需文件。若服务器不支持 Range，可从上表下载完整 ZIP，保持原文件名放进 `BUILD_ROOT` 下的 `downloads/`，再重跑 `bootstrap`。

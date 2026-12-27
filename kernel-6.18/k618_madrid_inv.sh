@@ -6,7 +6,7 @@
 #   name|partition|in 5.15|in 6.18|description|author|depends
 # For docs/PROVENANCE.en.md. MADRID_ROOT: madrid's unpacked firmware.
 . "$(dirname "$(readlink -f "$0")")/env.sh"
-M=${MADRID_ROOT:-$NB/madrid-OS4.0.24.0.XEOCNXM}
+M=${MADRID_ROOT:-$NB/madrid-OS4.0.100.4.XEOCNXM}
 m515=$1
 m618=$2
 out=$3

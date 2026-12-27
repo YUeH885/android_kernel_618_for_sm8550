@@ -2149,8 +2149,12 @@ void k618_mi_disp_panel_off(struct dsi_panel *panel)
 	b->peak_on = false;
 	b->peak_sent = false;
 	if (g_mi) {
-		g_mi->feature_val[k618_panel_id(panel)][DISP_FEATURE_HBM] = 0;
-		g_mi->feature_val[k618_panel_id(panel)][DISP_FEATURE_PEAK_HDR_MODE] = 0;
+		int id = k618_panel_id(panel);
+
+		g_mi->feature_val[id][DISP_FEATURE_HBM] = 0;
+		g_mi->feature_val[id][DISP_FEATURE_PEAK_HDR_MODE] = 0;
+		g_mi->feature_val[id][DISP_FEATURE_LOCAL_HBM] = 0;
+		g_mi->feature_val[id][DISP_FEATURE_HBM_FOD] = 0;
 	}
 }
 
@@ -2507,7 +2511,7 @@ static void k618_m1_lhbm(struct k618_bl *b, struct dsi_panel *p, int state,
 		else if (e->reg == 0xdf && e->len == 1)
 			k618_patch(p, type, e, &df1, 1);
 		else if (e->reg == 0xd0 && e->len == dlen && b->m1_lhbm_valid)
-			k618_patch(p, type, e, d0, 6);
+			k618_patch(p, type, e, d0, dlen);
 	}
 	pr_info("%s: lhbm set %d for level %u: alpha %#x, DFh %#x, D0h %s\n", p->name, type, bl, a,
 		df1, b->m1_lhbm_valid && !m[i].green ? "from smem" : "as parsed");
@@ -3213,7 +3217,8 @@ static int k618_set_feature(int disp_id, u32 feature_id, int val)
 		 */
 		break;
 	}
-	if (feature_id < DISP_FEATURE_MAX)
+	if (feature_id < DISP_FEATURE_MAX &&
+	    (!rc || feature_id == DISP_FEATURE_DC || feature_id == DISP_FEATURE_DBI))
 		mi->feature_val[disp_id][feature_id] = val;
 	pr_debug("disp%d feature %u = %d (rc %d)\n", disp_id, feature_id, val, rc);
 	return rc;
@@ -3594,7 +3599,6 @@ static ssize_t k618_read(struct file *f, char __user *buf, size_t count, loff_t 
 		spin_lock_irq(&g_mi->client_lock);
 		if (!list_empty(&c->event_list)) {
 			e = list_first_entry(&c->event_list, struct k618_pending, link);
-			c->event_space += e->event.base.length;
 			list_del(&e->link);
 		}
 		spin_unlock_irq(&g_mi->client_lock);
@@ -3618,7 +3622,6 @@ static ssize_t k618_read(struct file *f, char __user *buf, size_t count, loff_t 
 		len = e->event.base.length;
 		if (len > count - ret) {
 			spin_lock_irq(&g_mi->client_lock);
-			c->event_space -= len;
 			list_add(&e->link, &c->event_list);
 			spin_unlock_irq(&g_mi->client_lock);
 			wake_up_interruptible(&c->event_wait);
@@ -3628,12 +3631,14 @@ static ssize_t k618_read(struct file *f, char __user *buf, size_t count, loff_t 
 			if (ret == 0)
 				ret = -EFAULT;
 			spin_lock_irq(&g_mi->client_lock);
-			c->event_space -= len;
 			list_add(&e->link, &c->event_list);
 			spin_unlock_irq(&g_mi->client_lock);
 			wake_up_interruptible(&c->event_wait);
 			break;
 		}
+		spin_lock_irq(&g_mi->client_lock);
+		c->event_space += len;
+		spin_unlock_irq(&g_mi->client_lock);
 		ret += len;
 		kfree(e);
 	}

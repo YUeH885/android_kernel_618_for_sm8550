@@ -243,9 +243,9 @@ EDITS = [
      "\t\t\tqueue_work(info->irq_wq, &info->sleep_work);\n"
      "\t\t}\n",
      "\t\t\tpm_stay_awake(info->dev);\n"
-     "\t\t\tqueue_work(info->irq_wq, &info->sleep_work);\n"
      "\t\t\tif (k618_m3_on())\n"
-     "\t\t\t\tfts_disableInterruptNoSync();\t/* k618 m3: the sleep work enables it again */\n"
+     "\t\t\t\tfts_disableInterruptNoSync();\t/* k618 m3: mask before queueing sleep_work */\n"
+     "\t\t\tqueue_work(info->irq_wq, &info->sleep_work);\n"
      "\t\t}\n"),
 ]
 

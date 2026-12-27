@@ -140,21 +140,29 @@ static char *params_for(const char *name)
 	}
 	/* the command line: "<base>.<param>=<value>", in the order they appear */
 	if (cmdline_text) {
-		snprintf(want, sizeof(want), "%s.", base);
-		n = strlen(want);
+		n = strlen(base);
 		for (tok = cmdline_text; *tok; ) {
 			size_t l = strcspn(tok, " \n");
-			char one[192];
+			size_t dot = strcspn(tok, ". \n");
+			char one[256];
 
-			if (l && l < sizeof(one) && !strncmp(tok, want, n)) {
-				char *add;
+			if (dot == n && l > n + 1 && tok[dot] == '.' && l - (n + 1) < sizeof(one)) {
+				char mod[80];
+				size_t k;
 
-				memcpy(one, tok + n, l - n);
-				one[l - n] = '\0';
-				add = out ? kasprintf(GFP_KERNEL, "%s %s", out, one) :
-					    kasprintf(GFP_KERNEL, "%s", one);
-				kfree(out);
-				out = add;
+				for (k = 0; k < n; k++)
+					mod[k] = tok[k] == '-' ? '_' : tok[k];
+				mod[n] = '\0';
+				if (!strcmp(mod, base)) {
+					char *add;
+
+					memcpy(one, tok + n + 1, l - (n + 1));
+					one[l - (n + 1)] = '\0';
+					add = out ? kasprintf(GFP_KERNEL, "%s %s", out, one) :
+						    kasprintf(GFP_KERNEL, "%s", one);
+					kfree(out);
+					out = add;
+				}
 			}
 			tok += l;
 			while (*tok == ' ' || *tok == '\n')
@@ -505,7 +513,7 @@ static bool run_parallel(char *buf, unsigned int total, unsigned int nworkers)
 	}
 
 	i = 0;
-	while ((line = strsep(&p, "\n"))) {
+	while ((line = strsep(&p, "\n")) && i < dag.total) {
 		if (!*line)
 			continue;
 		dag.nodes[i].name = line;
@@ -619,6 +627,8 @@ static int __init k618_load_init(void)
 	buf = read_all(list_path, &len);
 	if (IS_ERR(buf)) {
 		pr_emerg("k618_load: no list %s (%ld)\n", list_path, PTR_ERR(buf));
+		if (flush)
+			symbol_put(k618_probe_flush);
 		kvfree(opts_text);
 		kvfree(cmdline_text);
 		opts_text = cmdline_text = NULL;
@@ -627,6 +637,8 @@ static int __init k618_load_init(void)
 	for (p = buf; *p; p++)
 		if (*p == '\n')
 			total++;
+	if (len && buf[len - 1] != '\n')
+		total++;
 	t_start = now_ms();
 	pr_emerg("k618_load: %u modules from %s, by %s, at %llu ms\n", total, list_path, helper,
 		 t_start);

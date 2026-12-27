@@ -2018,7 +2018,7 @@ index 642e7f4e0..dded86c72 100644
 +				bool memcomp_attempted = false;
 +				bool swap_attempted = false;
 +
-+				if (memcomp_available()) {
++				if (sc->may_swap && memcomp_available()) {
 +					memcomp_count_initial_compress();
 +					goto memcomp_try;
 +				}
@@ -2256,21 +2256,6 @@ index 642e7f4e0..dded86c72 100644
  
  	/* Migrate folios selected for demotion */
  	nr_demoted = demote_folio_list(&demote_folios, pgdat, memcg);
-@@ -2700,8 +3136,14 @@ static void get_scan_count(struct lruvec *lruvec, struct scan_control *sc,
- 	enum lru_list lru;
- 	bool balance_anon_file_reclaim = false;
- 
-+#ifdef CONFIG_MEMCOMP
-+	/* If we have no swap/memcomp backing, do not scan anon folios. */
-+	if ((!sc->may_swap && !memcomp_available()) ||
-+	    !can_reclaim_anon_pages(memcg, pgdat->node_id, sc)) {
-+#else
- 	/* If we have no swap space, do not bother scanning anon folios. */
- 	if (!sc->may_swap || !can_reclaim_anon_pages(memcg, pgdat->node_id, sc)) {
-+#endif
- 		scan_balance = SCAN_FILE;
- 		goto out;
- 	}
 @@ -2820,6 +3262,12 @@ static bool can_age_anon_pages(struct lruvec *lruvec,
  	if (total_swap_pages > 0)
  		return true;
@@ -2284,15 +2269,11 @@ index 642e7f4e0..dded86c72 100644
  	/* Also valuable if anon pages can be demoted: */
  	return can_demote(lruvec_pgdat(lruvec)->node_id, sc,
  			  lruvec_memcg(lruvec));
-@@ -2902,11 +3350,21 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
+@@ -2902,11 +3344,17 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
  	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
  	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
  
-+#ifdef CONFIG_MEMCOMP
-+	if (!sc->may_swap && !memcomp_available())
-+#else
  	if (!sc->may_swap)
-+#endif
  		return 0;
  
 +#ifdef CONFIG_MEMCOMP
@@ -10174,7 +10155,7 @@ new file mode 100644
 index 000000000..c34b85ef3
 --- /dev/null
 +++ b/mm/memcomp/fault.h
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,269 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_MEMCOMP_FAULT_H
 +#define _MM_MEMCOMP_FAULT_H
@@ -10213,6 +10194,8 @@ index 000000000..c34b85ef3
 +		return VM_FAULT_SIGBUS;
 +	if (!id)
 +		return mc16_load_zero(vmf, locked);
++	if (unlikely(vmf_anon_prepare(vmf)))
++		return VM_FAULT_OOM;
 +	if (!mc16_get(id, &refs[0]))
 +		return memcomp_fault_sigbus_or_retry(vmf);
 +
@@ -11527,7 +11510,7 @@ new file mode 100644
 index 000000000..66c06ec4d
 --- /dev/null
 +++ b/mm/memcomp/migrate.h
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,157 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _MM_MEMCOMP_MIGRATE_H
 +#define _MM_MEMCOMP_MIGRATE_H
@@ -11604,8 +11587,10 @@ index 000000000..66c06ec4d
 +		return 0;
 +	swap = src->swap;
 +	if (!folio_memcomp_reserved(src)) {
-+		if (folio_test_incompressible(src))
++		if (folio_test_incompressible(src)) {
 +			dst->swap = swap;
++			return 1;
++		}
 +		return 0;
 +	}
 +	token = swp_offset(swap);
@@ -11659,8 +11644,11 @@ index 000000000..66c06ec4d
 +
 +	if (src == dst || !folio_test_locked(src) || !folio_test_locked(dst))
 +		return;
-+	if (!folio_memcomp_reserved(dst))
++	if (!folio_memcomp_reserved(dst)) {
++		if (folio_test_incompressible(dst))
++			dst->swap.val = 0;
 +		return;
++	}
 +	token = swp_offset(dst->swap);
 +	if (!token || !nr_pages || nr_pages > MEMCOMP_MAX_COMPRESS_PAGES ||
 +	    token > U32_MAX - (nr_pages - 1))

@@ -19,6 +19,7 @@
 #include <linux/export-internal.h>
 #include <linux/fs.h>
 #include <linux/module.h>
+#include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/sysctl.h>
 #include <linux/workqueue.h>
@@ -63,20 +64,25 @@ EXPORT_SYMBOL(mist_perf_api_enable);
 	SYMBOL_FLAGS(sym, 0x00);	\
 	SYMBOL_CRC(sym, crc)
 
-static k618_frame_cb_t k618_frame_cb;
+static k618_frame_cb_t __rcu k618_frame_cb;
 
 void k618_shim_set_frame_cb(k618_frame_cb_t cb)
 {
-	WRITE_ONCE(k618_frame_cb, cb);
+	rcu_assign_pointer(k618_frame_cb, cb);
+	if (!cb)
+		synchronize_rcu();
 }
 EXPORT_SYMBOL_GPL(k618_shim_set_frame_cb);
 
 void trigger_mist_load_tracking(struct workqueue_struct *wq)
 {
-	k618_frame_cb_t cb = READ_ONCE(k618_frame_cb);
+	k618_frame_cb_t cb;
 
+	rcu_read_lock();
+	cb = rcu_dereference(k618_frame_cb);
 	if (cb)
 		cb(task_tgid_nr(current));
+	rcu_read_unlock();
 }
 EXPORT_MIST_STUB_CRC(trigger_mist_load_tracking, 0xfd55ab20);
 

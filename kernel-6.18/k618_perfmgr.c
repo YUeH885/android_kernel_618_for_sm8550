@@ -368,12 +368,15 @@ static void perfmgr_release_now(void)
 static void perfmgr_idle_worker(struct work_struct *work)
 {
 	unsigned long flags;
-	u64 now = ktime_get_ns();
+	u64 now;
 	bool timed_out = false;
 
 	spin_lock_irqsave(&feas_lock, flags);
+	now = ktime_get_ns();
 	if (feas_clamping &&
-	    (!active_last_ts_ns || now - active_last_ts_ns >= (u64)IDLE_TIMEOUT_MS * NSEC_PER_MSEC)) {
+	    (!active_last_ts_ns ||
+	     (now > active_last_ts_ns &&
+	      now - active_last_ts_ns >= (u64)IDLE_TIMEOUT_MS * NSEC_PER_MSEC))) {
 		perfmgr_reset_stream_locked();
 		timed_out = true;
 	}
@@ -499,13 +502,13 @@ static pid_t select_dominant_pid_locked(pid_t pid, u64 now)
 
 	slot->last_ts_ns = now;
 	slot->win_frames++;
-	if (now - slot->win_start_ns >= 500000000ULL) {
+	if (now > slot->win_start_ns && now - slot->win_start_ns >= 500000000ULL) {
 		u64 span_ms = div64_u64(now - slot->win_start_ns, NSEC_PER_MSEC);
 
 		slot->recent_fps = span_ms ? (u32)((u64)slot->win_frames * 1000ULL / span_ms) : 0;
 		slot->win_frames = 0;
 		slot->win_start_ns = now;
-	} else if (!slot->recent_fps && slot->win_frames >= 6) {
+	} else if (!slot->recent_fps && slot->win_frames >= 6 && now > slot->win_start_ns) {
 		u64 span_ms = div64_u64(now - slot->win_start_ns, NSEC_PER_MSEC);
 
 		if (span_ms >= 100)
@@ -515,7 +518,8 @@ static pid_t select_dominant_pid_locked(pid_t pid, u64 now)
 	for (i = 0; i < MAX_TRACKED_PIDS; i++) {
 		if (!streams[i].pid)
 			continue;
-		if (now - streams[i].last_ts_ns > (u64)IDLE_TIMEOUT_MS * NSEC_PER_MSEC) {
+		if (now > streams[i].last_ts_ns &&
+		    now - streams[i].last_ts_ns > (u64)IDLE_TIMEOUT_MS * NSEC_PER_MSEC) {
 			streams[i].recent_fps = 0;
 			continue;
 		}
@@ -570,9 +574,8 @@ static void perfmgr_on_frame(pid_t pid)
 	    !strncmp(current->group_leader->comm, "surfaceflinger", 14))
 		return;
 
-	now = ktime_get_ns();
-
 	spin_lock_irqsave(&feas_lock, flags);
+	now = ktime_get_ns();
 
 	if (auto_game_only && game_mode == FEAS_MODE_NONE) {
 		spin_unlock_irqrestore(&feas_lock, flags);
@@ -599,7 +602,7 @@ static void perfmgr_on_frame(pid_t pid)
 		goto out_unlock;
 	}
 
-	dt_ns = now - active_last_ts_ns;
+	dt_ns = now > active_last_ts_ns ? now - active_last_ts_ns : 0;
 	active_last_ts_ns = now;
 	total_frames++;
 
@@ -824,6 +827,7 @@ static void __exit perfmgr_exit(void)
 	cancel_delayed_work_sync(&idle_work);
 	cancel_work_sync(&apply_work);
 	destroy_workqueue(perfmgr_wq);
+	perfmgr_wq = NULL;
 	perfmgr_cleanup_clusters();
 }
 

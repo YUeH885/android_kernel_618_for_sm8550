@@ -104,7 +104,16 @@ index 48d8689c21cf02..e3ceddcfbefc5e 100644
  	spin_lock_irqsave(&ep->lock, flags);
  
  	ep_set_busy_poll_napi_id(epi);
-@@ -2016,8 +2032,9 @@ static int ep_modify(struct eventpoll *ep, struct epitem *epi,
+@@ -1746,7 +1763,7 @@ static int ep_modify(struct eventpoll *ep, struct epitem *epi,
+ 	 * otherwise we might miss an event that happens between the
+ 	 * f_op->poll() call and the new event set registering.
+ 	 */
+-	epi->event.events = event->events; /* need barrier below */
++	WRITE_ONCE(epi->event.events, event->events); /* need barrier below */
+ 	epi->event.data = event->data; /* protected by mtx */
+ 	if (epi->event.events & EPOLLWAKEUP) {
+ 		if (!ep_has_wakeup_source(epi))
+@@ -1761,8 +1778,9 @@ static int ep_modify(struct eventpoll *ep, struct epitem *epi,
  	 *    we do not miss events from ep_poll_callback if an
  	 *    event occurs immediately after we call f_op->poll().
  	 *    We need this because we did not take ep->lock while

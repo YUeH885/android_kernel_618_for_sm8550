@@ -193,7 +193,7 @@ static void k618_mon_compl(void *data, struct ufs_hba *hba, struct ufshcd_lrb *l
 	dl = lat < 1000000 ? 0 : lat < 5000000 ? 1 : lat < 10000000 ? 2 : lat < 50000000 ? 3 : 4;
 
 	spin_lock_irqsave(&m->lock, flags);
-	if (now - m->win_start > m->window_ns) {
+	if (now > m->win_start && now - m->win_start > m->window_ns) {
 		m->win_idx = (m->win_idx + 1) & 1;
 		m->win_start = now;
 		k618_mon_clear(&m->win[m->win_idx][0][0], K618_MON_RW * K618_MON_SIZES);
@@ -1090,6 +1090,12 @@ static void k618_ufs_mi_remove(struct ufs_hba *hba)
 		return;
 	if (k618_cld_param)
 		cancel_delayed_work_sync(&k618_mi.init_work);
+	/* Remove sysfs entries first so no new stores can re-arm cld work during teardown. */
+	if (c->added) {
+		kobject_del(&c->kobj);
+		kobject_put(&c->kobj);
+		c->added = false;
+	}
 	if (c->present) {
 		mutex_lock(&c->sysfs_lock);
 		k618_cld_off(c);
@@ -1098,21 +1104,16 @@ static void k618_ufs_mi_remove(struct ufs_hba *hba)
 		k618_cld_allow(c);
 		c->present = false;
 	}
-	if (c->added) {
-		kobject_del(&c->kobj);
-		kobject_put(&c->kobj);
-		c->added = false;
+	if (m->added) {
+		kobject_del(&m->kobj);
+		kobject_put(&m->kobj);
+		m->added = false;
 	}
 	if (k618_mi.hooks) {
 		unregister_trace_android_vh_ufs_compl_command(k618_mon_compl, NULL);
 		unregister_trace_android_vh_ufs_send_command(k618_mon_send, NULL);
 		tracepoint_synchronize_unregister();
 		k618_mi.hooks = false;
-	}
-	if (m->added) {
-		kobject_del(&m->kobj);
-		kobject_put(&m->kobj);
-		m->added = false;
 	}
 	kfree(m->issue_ns);
 	m->issue_ns = NULL;

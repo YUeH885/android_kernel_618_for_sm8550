@@ -341,6 +341,339 @@ FILE_EDITS = [
      "\tXM_PROP_FAKE_FCC = 230,\t/* v */\n"
      "\tXM_PROP_LAST_NODE = 232,\t/* v */\n"
      "\tXM_PROP_MAX = 233,\n"),
+    # Fix 5.15 ADSP firmware -> 6.18 power_supply enum ABI shifts (HEALTH +1 from index 5 due to
+    # UNDERVOLTAGE; USB_TYPE APPLE_BRICK_ID shifted 9 -> 11 due to PD_SPR_AVS/PD_PPS_SPR_AVS).
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\tswitch \(pst->prop\[USB_ADAP_TYPE\]\) \{"),
+     "\tswitch (k618_map_usb_type(pst->prop[USB_ADAP_TYPE])) {"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\tbatt_health = pst->prop\[BATT_HEALTH\];\n"
+                r"\tpst = &bcdev->psy_list\[PSY_TYPE_USB\];\n"
+                r"\trc = read_property_id\(bcdev, pst, USB_REAL_TYPE\);\n"
+                r"\tif \(rc < 0\)\n"
+                r"\t\treturn rc;\n"
+                r"\treal_charger_type = pst->prop\[USB_REAL_TYPE\];"),
+     "\tbatt_health = k618_map_batt_health(pst->prop[BATT_HEALTH]);\n"
+     "\tpst = &bcdev->psy_list[PSY_TYPE_USB];\n"
+     "\trc = read_property_id(bcdev, pst, USB_REAL_TYPE);\n"
+     "\tif (rc < 0)\n"
+     "\t\treturn rc;\n"
+     "\treal_charger_type = k618_map_usb_type(pst->prop[USB_REAL_TYPE]);"),
+    # Match stock 5.15 quick_charge_type_show health degradation set (COLD/WARM/OVERHEAT/HOT).
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\tif \(\(batt_health == POWER_SUPPLY_HEALTH_COLD\) \|\| \(batt_health == POWER_SUPPLY_HEALTH_HOT\) \|\| \(batt_auth == 0\) \|\| \(bap_match == 0\)\)"),
+     "\tif ((batt_health == POWER_SUPPLY_HEALTH_COLD) ||\n"
+     "\t    (batt_health == POWER_SUPPLY_HEALTH_WARM) ||\n"
+     "\t    (batt_health == POWER_SUPPLY_HEALTH_OVERHEAT) ||\n"
+     "\t    (batt_health == POWER_SUPPLY_HEALTH_HOT) ||\n"
+     "\t    (batt_auth == 0) || (bap_match == 0))"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"(\tpval->intval = pst->prop\[prop_id\];\n"
+                r"\tif \(prop == POWER_SUPPLY_PROP_TEMP\)\n"
+                r"\t\tpval->intval = DIV_ROUND_CLOSEST\(\(int\)pval->intval, 10\);\n)"
+                r"(?!\tif \(prop == POWER_SUPPLY_PROP_USB_TYPE\))"),
+     r"\1\tif (prop == POWER_SUPPLY_PROP_USB_TYPE)\n"
+     r"\t\tpval->intval = k618_map_usb_type(pval->intval);\n"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"(\tcase POWER_SUPPLY_PROP_TEMP:\n"
+                r"\t\tpval->intval = DIV_ROUND_CLOSEST\(\(int\)pst->prop\[prop_id\], 10\);\n"
+                r"\t\tbreak;\n)"
+                r"(?!\tcase POWER_SUPPLY_PROP_HEALTH:)"),
+     r"\1\tcase POWER_SUPPLY_PROP_HEALTH:\n"
+     r"\t\tpval->intval = k618_map_batt_health(pst->prop[prop_id]);\n"
+     r"\t\tbreak;\n"),
+    # Fix battery thermal cooling off-by-one (valid levels are 0..num_thermal_levels-1) and only
+    # update curr_thermal_level after ADSP write succeeds.
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\tcase POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX:\n"
+                r"\t\tpval->intval = bcdev->num_thermal_levels;\n"),
+     "\tcase POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX:\n"
+     "\t\tpval->intval = bcdev->num_thermal_levels > 0 ? bcdev->num_thermal_levels - 1 : 0;\n"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\t\*state = bcdev->num_thermal_levels;\n"),
+     "\t*state = bcdev->num_thermal_levels > 0 ? bcdev->num_thermal_levels - 1 : 0;\n"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\trc = write_property_id\(bcdev, &bcdev->psy_list\[PSY_TYPE_BATTERY\],\n"
+                r"\t\t\t\tBATT_CHG_CTRL_LIM, val\);\n"
+                r"\tif \(rc < 0\)\n"
+                r"\t\tpr_err\(\"Failed to set ccl:%d, rc=%d\\n\", val, rc\);\n\n"
+                r"\tbcdev->curr_thermal_level = val;\n"),
+     "\trc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],\n"
+     "\t\t\t\tBATT_CHG_CTRL_LIM, val);\n"
+     "\tif (rc < 0)\n"
+     "\t\tpr_err(\"Failed to set ccl:%d, rc=%d\\\\n\", val, rc);\n"
+     "\telse\n"
+     "\t\tbcdev->curr_thermal_level = val;\n"),
+    # Fix wls_bin_store out-of-bounds read, binary %s printk, and unsynchronized static state.
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"static int write_wls_bin_prop_id\(struct battery_chg_dev \*bcdev, struct psy_state \*pst,\n"
+                r"\t\t\tu32 prop_id, u16 total_length, u8 serial_number, u8 fw_area, u8\* buff\)\n"
+                r"\{\n"
+                r"\tstruct xm_set_wls_bin_req_msg req_msg = \{ \{ 0 \} \};\n\n"
+                r"\treq_msg\.property_id = prop_id;\n"
+                r"\treq_msg\.hdr\.owner = MSG_OWNER_BC;\n"
+                r"\treq_msg\.hdr\.type = MSG_TYPE_REQ_RESP;\n"
+                r"\treq_msg\.hdr\.opcode = pst->opcode_set;\n"
+                r"\treq_msg\.total_length = total_length;\n"
+                r"\treq_msg\.serial_number = serial_number;\n"
+                r"\treq_msg\.fw_area = fw_area;\n"
+                r"\tif\(serial_number < total_length/MAX_STR_LEN\)\n"
+                r"\t\tmemcpy\(req_msg\.wls_fw_bin, buff, MAX_STR_LEN\);\n"
+                r"\telse if\(serial_number == total_length/MAX_STR_LEN\)\n"
+                r"\t\tmemcpy\(req_msg\.wls_fw_bin, buff, total_length - serial_number\*MAX_STR_LEN\);\n\n"
+                r"\tpr_debug\(\"psy: prop_id:%d size:%d\\n\", req_msg\.property_id, sizeof\(req_msg\)\);\n\n"
+                r"\treturn battery_chg_write\(bcdev, &req_msg, sizeof\(req_msg\)\);\n"
+                r"\}\n\n"
+                r"static ssize_t wls_bin_store\(const struct class \*c,\n"
+                r"\t\t\tconst struct class_attribute \*attr,\n"
+                r"\t\t\tconst char \*buf, size_t count\)\n"
+                r"\{\n\n"
+                r"\tstruct battery_chg_dev \*bcdev = container_of\(c, struct battery_chg_dev,\n"
+                r"\t\t\t\tbattery_class\);\n"
+                r"\tint rc, retry, tmp_serial;\n"
+                r"\tstatic u16 total_length = 0;\n"
+                r"\tstatic u8 serial_number = 0;\n"
+                r"\tstatic u8 fw_area = 0;\n\n"
+                r"\tpr_err\(\"buf:%s, count:%zu\\n\", buf, count\);\n"
+                r"\tif\( strncmp\(\"length:\", buf, 7 \) == 0 \) \{\n"
+                r"\t\tif \(kstrtou16\( buf\+7, 10, &total_length\)\)\n"
+                r"\t\t      return -EINVAL;\n"
+                r"\t\tserial_number = 0;\n"
+                r"\t\tpr_err\(\"total_length:%d, serial_number:%d\\n\", total_length, serial_number\);\n"
+                r"\t\} else if\( strncmp\(\"area:\", buf, 5 \) == 0 \) \{\n"
+                r"\t\tif \(kstrtou8\( buf\+5, 10, &fw_area\)\)\n"
+                r"\t\t      return -EINVAL;\n"
+                r"\t\tpr_err\(\"area:%d\\n\", fw_area\);\n"
+                r"\t\}else \{\n"
+                r"\t\t/\* k618: no line per firmware byte, as the stock module \*/\n"
+                r"\t\tfor\( tmp_serial=0;\n"
+                r"\t\t\t\(tmp_serial<\(count\+MAX_STR_LEN-1\)/MAX_STR_LEN\) && \(serial_number<\(total_length\+MAX_STR_LEN-1\)/MAX_STR_LEN\);\n"
+                r"\t\t\t\+\+tmp_serial,\+\+serial_number\)\n"
+                r"\t\t\{\n"
+                r"\t\t\tfor\(retry = 0; retry < 3; \+\+retry \)\n"
+                r"\t\t\t\{\n"
+                r"\t\t\t\trc = write_wls_bin_prop_id\(bcdev, &bcdev->psy_list\[PSY_TYPE_XM\],\n"
+                r"\t\t\t\t\t\t\tXM_PROP_WLS_BIN,\n"
+                r"\t\t\t\t\t\t\ttotal_length,\n"
+                r"\t\t\t\t\t\t\tserial_number,\n"
+                r"\t\t\t\t\t\t\tfw_area,\n"
+                r"\t\t\t\t\t\t\t\(u8 \*\)buf\+tmp_serial\*MAX_STR_LEN\);\n"
+                r"\t\t\t\tpr_err\(\"total_length:%d, serial_number:%d, retry:%d\\n\", total_length, serial_number, retry\);\n"
+                r"\t\t\t\tif \(rc == 0\)\n"
+                r"\t\t\t\t      break;\n"
+                r"\t\t\t\}\n"
+                r"\t\t\}\n"
+                r"\t\}\n"
+                r"\treturn count;\n"
+                r"\}"),
+     "static int write_wls_bin_prop_id(struct battery_chg_dev *bcdev, struct psy_state *pst,\n"
+     "\t\t\tu32 prop_id, u16 total_length, u8 serial_number, u8 fw_area,\n"
+     "\t\t\tconst u8 *buff, size_t chunk_len)\n"
+     "{\n"
+     "\tstruct xm_set_wls_bin_req_msg req_msg = { { 0 } };\n"
+     "\tsize_t copy_len = min_t(size_t, chunk_len, MAX_STR_LEN);\n\n"
+     "\treq_msg.property_id = prop_id;\n"
+     "\treq_msg.hdr.owner = MSG_OWNER_BC;\n"
+     "\treq_msg.hdr.type = MSG_TYPE_REQ_RESP;\n"
+     "\treq_msg.hdr.opcode = pst->opcode_set;\n"
+     "\treq_msg.total_length = total_length;\n"
+     "\treq_msg.serial_number = serial_number;\n"
+     "\treq_msg.fw_area = fw_area;\n"
+     "\tif (copy_len)\n"
+     "\t\tmemcpy(req_msg.wls_fw_bin, buff, copy_len);\n\n"
+     "\tpr_debug(\"psy: prop_id:%d size:%zu\\\\n\", req_msg.property_id, sizeof(req_msg));\n\n"
+     "\treturn battery_chg_write(bcdev, &req_msg, sizeof(req_msg));\n"
+     "}\n\n"
+     "static DEFINE_MUTEX(k618_wls_bin_lock);\n\n"
+     "static ssize_t wls_bin_store(const struct class *c,\n"
+     "\t\t\tconst struct class_attribute *attr,\n"
+     "\t\t\tconst char *buf, size_t count)\n"
+     "{\n"
+     "\tstruct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,\n"
+     "\t\t\t\tbattery_class);\n"
+     "\tint rc, retry, tmp_serial;\n"
+     "\tstatic u16 total_length;\n"
+     "\tstatic u8 serial_number;\n"
+     "\tstatic u8 fw_area;\n\n"
+     "\tmutex_lock(&k618_wls_bin_lock);\n"
+     "\tpr_debug(\"wls_bin: count=%zu\\\\n\", count);\n"
+     "\tif (count >= 7 && strncmp(\"length:\", buf, 7) == 0) {\n"
+     "\t\tif (kstrtou16(buf + 7, 10, &total_length)) {\n"
+     "\t\t\tmutex_unlock(&k618_wls_bin_lock);\n"
+     "\t\t\treturn -EINVAL;\n"
+     "\t\t}\n"
+     "\t\tserial_number = 0;\n"
+     "\t\tpr_info(\"wls_bin: total_length=%u, serial_number=%u\\\\n\", total_length, serial_number);\n"
+     "\t} else if (count >= 5 && strncmp(\"area:\", buf, 5) == 0) {\n"
+     "\t\tif (kstrtou8(buf + 5, 10, &fw_area)) {\n"
+     "\t\t\tmutex_unlock(&k618_wls_bin_lock);\n"
+     "\t\t\treturn -EINVAL;\n"
+     "\t\t}\n"
+     "\t\tpr_info(\"wls_bin: area=%u\\\\n\", fw_area);\n"
+     "\t} else {\n"
+     "\t\tfor (tmp_serial = 0;\n"
+     "\t\t     (size_t)tmp_serial * MAX_STR_LEN < count &&\n"
+     "\t\t     (size_t)serial_number * MAX_STR_LEN < total_length;\n"
+     "\t\t     ++tmp_serial, ++serial_number) {\n"
+     "\t\t\tsize_t off = (size_t)tmp_serial * MAX_STR_LEN;\n"
+     "\t\t\tsize_t rem_buf = count - off;\n"
+     "\t\t\tsize_t rem_tot = total_length - (size_t)serial_number * MAX_STR_LEN;\n"
+     "\t\t\tsize_t chunk = min_t(size_t, MAX_STR_LEN, min(rem_buf, rem_tot));\n"
+     "\t\t\tfor (retry = 0; retry < 3; ++retry) {\n"
+     "\t\t\t\trc = write_wls_bin_prop_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],\n"
+     "\t\t\t\t\t\t\tXM_PROP_WLS_BIN,\n"
+     "\t\t\t\t\t\t\ttotal_length,\n"
+     "\t\t\t\t\t\t\tserial_number,\n"
+     "\t\t\t\t\t\t\tfw_area,\n"
+     "\t\t\t\t\t\t\t(const u8 *)buf + off,\n"
+     "\t\t\t\t\t\t\tchunk);\n"
+     "\t\t\t\tif (rc == 0)\n"
+     "\t\t\t\t\tbreak;\n"
+     "\t\t\t}\n"
+     "\t\t}\n"
+     "\t}\n"
+     "\tmutex_unlock(&k618_wls_bin_lock);\n"
+     "\treturn count;\n"
+     "}"),
+    # Keep thermal_board_temp cache in sync on store and emit newline on show.
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\trc = write_property_id\(bcdev, &bcdev->psy_list\[PSY_TYPE_XM\],\n"
+                r"\t\t\t       XM_PROP_THERMAL_BOARD_TEMP, val\);\n"
+                r"\tif \(rc < 0\)\n"
+                r"\t\treturn rc;\n\n"
+                r"\treturn count;\n"),
+     "\trc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],\n"
+     "\t\t\t       XM_PROP_THERMAL_BOARD_TEMP, val);\n"
+     "\tif (rc < 0)\n"
+     "\t\treturn rc;\n"
+     "\tbcdev->thermal_board_temp = val;\n\n"
+     "\treturn count;\n"),
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"\treturn scnprintf\(buf, PAGE_SIZE, \"%d\", bcdev->thermal_board_temp\);"),
+     "\treturn scnprintf(buf, PAGE_SIZE, \"%d\\\\n\", bcdev->thermal_board_temp);"),
+    # Cancel all remaining work items on battery_chg_remove to avoid teardown UAF.
+    ("drivers/power/supply/qti_battery_charger.c",
+     re.compile(r"(\tcancel_work_sync\(&bcdev->subsys_up_work\);\n)"
+                r"(\tclass_unregister\(&bcdev->battery_class\);\n)"),
+     r"\1"
+     "\tcancel_work_sync(&bcdev->battery_check_work);\n"
+     "\tcancel_work_sync(&bcdev->usb_type_work);\n"
+     "\tcancel_delayed_work_sync(&bcdev->charger_debug_info_print_work);\n"
+     "\tcancel_delayed_work_sync(&bcdev->batt_update_work);\n"
+     "\tcancel_delayed_work_sync(&bcdev->xm_prop_change_work);\n"
+     r"\2"),
+    # Fix duplicate ref_clk lookup in phy-msm-snps-eusb2.c (leaving ref_clk_src NULL and
+    # causing "unsupported ref_clk_freq:0" on non-fw-managed Kalama).
+    ("drivers/usb/phy/phy-msm-snps-eusb2.c",
+     re.compile(r"(\t\tphy->ref_clk = devm_clk_get\(dev, \"ref_clk\"\);\n"
+                r"\t\tif \(IS_ERR\(phy->ref_clk\)\) \{\n"
+                r"\t\t\tdev_err\(dev, \"clk get failed for ref_clk\\n\"\);\n"
+                r"\t\t\tret = PTR_ERR\(phy->ref_clk\);\n"
+                r"\t\t\tgoto err_ret;\n"
+                r"\t\t\}\n\n)"
+                r"\t\tphy->ref_clk = devm_clk_get_optional\(dev, \"ref_clk\"\);\n"
+                r"\t\tif \(IS_ERR\(phy->ref_clk\)\) \{\n"
+                r"\t\t\tdev_err\(dev, \"clk get failed for ref_clk\\n\"\);\n"
+                r"\t\t\tret = PTR_ERR\(phy->ref_clk\);\n"
+                r"\t\t\tgoto err_ret;\n"
+                r"\t\t\}\n"),
+     r"\1"
+     "\t\tphy->ref_clk_src = devm_clk_get_optional(dev, \"ref_clk_src\");\n"
+     "\t\tif (IS_ERR(phy->ref_clk_src)) {\n"
+     "\t\t\tdev_err(dev, \"clk get failed for ref_clk_src\\\\n\");\n"
+     "\t\t\tret = PTR_ERR(phy->ref_clk_src);\n"
+     "\t\t\tgoto err_ret;\n"
+     "\t\t}\n"),
+    # Restore qcom,qmp-phy-override-seq board tuning append in phy-msm-ssusb-qmp.c (for nuwa/ishtar).
+    ("drivers/usb/phy/phy-msm-ssusb-qmp.c",
+     re.compile(r"\tof_get_property\(dev->of_node, \"qcom,qmp-phy-init-seq\", &size\);\n"
+                r"\tif \(size\) \{\n"
+                r"\t\tif \(size % sizeof\(\*phy->qmp_phy_init_seq\)\) \{\n"
+                r"\t\t\tdev_err\(dev, \"invalid init_seq_len\\n\"\);\n"
+                r"\t\t\treturn -EINVAL;\n"
+                r"\t\t\}\n\n"
+                r"\t\tphy->qmp_phy_init_seq = devm_kzalloc\(dev, size, GFP_KERNEL\);\n"
+                r"\t\tif \(!phy->qmp_phy_init_seq\)\n"
+                r"\t\t\treturn -ENOMEM;\n\n"
+                r"\t\tphy->init_seq_len = \(size / sizeof\(\*phy->qmp_phy_init_seq\)\);\n"
+                r"\t\tof_property_read_u32_array\(dev->of_node,\n"
+                r"\t\t\t\t\"qcom,qmp-phy-init-seq\",\n"
+                r"\t\t\t\tphy->qmp_phy_init_seq,\n"
+                r"\t\t\t\tphy->init_seq_len\);\n"
+                r"\t\} else \{"),
+     "\tof_get_property(dev->of_node, \"qcom,qmp-phy-init-seq\", &size);\n"
+     "\tif (size) {\n"
+     "\t\tint ovr_size = 0;\n\n"
+     "\t\tif (size % sizeof(*phy->qmp_phy_init_seq)) {\n"
+     "\t\t\tdev_err(dev, \"invalid init_seq_len\\\\n\");\n"
+     "\t\t\treturn -EINVAL;\n"
+     "\t\t}\n"
+     "\t\tof_get_property(dev->of_node, \"qcom,qmp-phy-override-seq\", &ovr_size);\n"
+     "\t\tif (ovr_size && (ovr_size % sizeof(*phy->qmp_phy_init_seq))) {\n"
+     "\t\t\tdev_err(dev, \"invalid override_seq_len\\\\n\");\n"
+     "\t\t\treturn -EINVAL;\n"
+     "\t\t}\n\n"
+     "\t\tphy->qmp_phy_init_seq = devm_kzalloc(dev, size + ovr_size, GFP_KERNEL);\n"
+     "\t\tif (!phy->qmp_phy_init_seq)\n"
+     "\t\t\treturn -ENOMEM;\n\n"
+     "\t\tphy->init_seq_len = (size + ovr_size) / sizeof(*phy->qmp_phy_init_seq);\n"
+     "\t\tof_property_read_u32_array(dev->of_node,\n"
+     "\t\t\t\t\"qcom,qmp-phy-init-seq\",\n"
+     "\t\t\t\tphy->qmp_phy_init_seq,\n"
+     "\t\t\t\tsize / sizeof(*phy->qmp_phy_init_seq));\n"
+     "\t\tif (ovr_size)\n"
+     "\t\t\tof_property_read_u32_array(dev->of_node,\n"
+     "\t\t\t\t\t\"qcom,qmp-phy-override-seq\",\n"
+     "\t\t\t\t\tphy->qmp_phy_init_seq + (size / sizeof(*phy->qmp_phy_init_seq)),\n"
+     "\t\t\t\t\tovr_size / sizeof(*phy->qmp_phy_init_seq));\n"
+     "\t} else {"),
+    # Restore Xiaomi 5.15 eUSB2 repeater host / host-ms DT tables and hwid-based selection
+    # (stock mask 0x86 = nuwa/fuxi/vermeer: CN uses host-ms directly; Global exposes proc switch).
+    ("drivers/usb/repeater/repeater-qti-pmic-eusb2.c",
+     re.compile(r"#ifdef OPLUS_FEATURE_CHG_BASIC\n#include <linux/proc_fs\.h>\n#endif\n"),
+     "#include <linux/proc_fs.h>\n#include <linux/seq_file.h>\n"),
+    ("drivers/usb/repeater/repeater-qti-pmic-eusb2.c",
+     re.compile(r"(\tu32\t\t\t\*host_param_override_seq;\n"
+                r"\tu8\t\t\tparam_override_seq_cnt;\n"
+                r"\tu8\t\t\thost_param_override_seq_cnt;\n)"
+                r"(?!\tu32\t\t\t\*host_ms_param_override_seq;)"),
+     r"\1"
+     "\tu32\t\t\t*host_ms_param_override_seq;\n"
+     "\tu8\t\t\thost_ms_param_override_seq_cnt;\n"
+     "\tbool\t\t\ten_msflag;\n"
+     "\tbool\t\t\tusb_msflag;\n"
+     "\tstruct proc_dir_entry\t*proc_usb_msflag;\n"
+     "\tstruct proc_dir_entry\t*proc_enable_msflag;\n"),
+    ("drivers/usb/repeater/repeater-qti-pmic-eusb2.c",
+     re.compile(r"\tif \(ur->flags & PHY_HOST_MODE\)\n"
+                r"\t\teusb2_repeater_update_seq\(er, er->host_param_override_seq,\n"
+                r"\t\t\t\ter->host_param_override_seq_cnt\);\n"),
+     "\tif (ur->flags & PHY_HOST_MODE) {\n"
+     "\t\tif (er->en_msflag && er->usb_msflag && er->host_ms_param_override_seq_cnt)\n"
+     "\t\t\teusb2_repeater_update_seq(er, er->host_ms_param_override_seq,\n"
+     "\t\t\t\t\ter->host_ms_param_override_seq_cnt);\n"
+     "\t\telse\n"
+     "\t\t\teusb2_repeater_update_seq(er, er->host_param_override_seq,\n"
+     "\t\t\t\t\ter->host_param_override_seq_cnt);\n"
+     "\t}\n"),
+    ("drivers/usb/repeater/repeater-qti-pmic-eusb2.c",
+     re.compile(r"\tret = eusb2_repeater_read_overrides\(dev, \"qcom,host-param-override-seq\",\n"
+                r"\t\t\t&er->host_param_override_seq, &er->host_param_override_seq_cnt\);\n"
+                r"\tif \(ret < 0\)\n"
+                r"\t\tgoto err_probe;\n"),
+     "\tret = k618_eusb2_read_host_overrides(dev, er);\n"
+     "\tif (ret < 0)\n"
+     "\t\tgoto err_probe;\n"),
+    ("drivers/usb/repeater/repeater-qti-pmic-eusb2.c",
+     re.compile(r"(?<!k618_eusb2_ms_create_procfs\(er\);\n)(\teusb2_repeater_create_debugfs\(er\);\n\treturn 0;\n)"),
+     "\tif (er->en_msflag)\n"
+     "\t\tk618_eusb2_ms_create_procfs(er);\n"
+     r"\1"),
+    ("drivers/usb/repeater/repeater-qti-pmic-eusb2.c",
+     re.compile(r"(?<!proc_remove\(er->proc_enable_msflag\);\n)(\tdebugfs_remove_recursive\(er->root\);\n)"),
+     "\tproc_remove(er->proc_usb_msflag);\n"
+     "\tproc_remove(er->proc_enable_msflag);\n"
+     r"\1"),
     # Remove stray OPLUS vendor define in bcl_pmic5.c that unconditionally creates /proc/bcl_stat
     # on every PMIC BCL probe and triggers a duplicate proc_register() WARN on dual-PMIC SM8550.
     ("drivers/thermal/qcom/bcl_pmic5.c",
@@ -358,7 +691,15 @@ FILE_EDITS = [
                 r"\t\t\t\tsc->rdesc\.name\);\n"
                 r"\t\treturn -EBUSY;\n"
                 r"\t\}\n"),
-     "\t/* k618: allow gdsc_disable under HW_CONTROL_MASK for Kalama sde_rsc mode-2 handoff */\n"),
+     "\t/* k618: allow gdsc_disable under HW_CONTROL_MASK for Kalama sde_rsc mode-2 handoff */\n"
+     "\tregmap_read(sc->regmap, REG_OFFSET, &regval);\n"
+     "\tif ((regval & HW_CONTROL_MASK) &&\n"
+     "\t    strcmp(sc->rdesc.name, \"disp_cc_mdss_core_gdsc\")) {\n"
+     "\t\tdev_warn(&rdev->dev, \"Invalid Disable while %s is under HW control\\\\n\",\n"
+     "\t\t\t\tsc->rdesc.name);\n"
+     "\t\tret = -EBUSY;\n"
+     "\t\tgoto done;\n"
+     "\t}\n"),
 ]
 
 # Missing HyperOS 4 /sys/class/qcom-battery integer nodes (verified against stock fuxi
@@ -610,7 +951,163 @@ K618_DDR_MAX_CAP = """\tif (hw_type == DCVS_DDR && ddr_max_khz) {
 \t}
 """
 
+K618_BATT_ENUM_MAP = """/*
+ * k618: map 5.15 ADSP power_supply enum values to 6.18 UAPI values:
+ * - POWER_SUPPLY_HEALTH_UNDERVOLTAGE was inserted at index 5 in 6.x, shifting 5..13 to 6..14.
+ * - POWER_SUPPLY_USB_TYPE_PD_SPR_AVS/PD_PPS_SPR_AVS shifted APPLE_BRICK_ID from 9 to 11.
+ */
+static inline int k618_map_batt_health(u32 fw_val)
+{
+	if (fw_val >= 5 && fw_val <= 13)
+		return (int)fw_val + 1;
+	return (int)fw_val;
+}
+
+static inline u32 k618_map_usb_type(u32 fw_val)
+{
+	if (fw_val == 9)
+		return POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID;
+	return fw_val;
+}
+
+"""
+
+K618_EUSB2_MS_HELPERS = """/*
+ * k618: restore Xiaomi SM8550 eUSB2 repeater host tuning selection (matching stock 5.15
+ * eusb2_repeater_probe): reads legacy qcom,param-override-seq-host / -host-ms and applies
+ * host-ms directly for CN nuwa/fuxi/vermeer (mask 0x86) or via /proc/usb_msflag for Global.
+ */
+static u32 k618_eusb2_hwid(const char *key)
+{
+	struct device_node *chosen;
+	const char *args, *p;
+	unsigned long val = 0;
+
+	chosen = of_find_node_by_path("/chosen");
+	if (!chosen)
+		return 0;
+	if (!of_property_read_string(chosen, "bootargs", &args)) {
+		p = strstr(args, key);
+		if (p)
+			val = simple_strtoul(p + strlen(key), NULL, 0);
+	}
+	of_node_put(chosen);
+	return (u32)val;
+}
+
+static int k618_usb_msflag_show(struct seq_file *m, void *v)
+{
+	struct eusb2_repeater *er = m->private;
+
+	seq_printf(m, "%d\\n", er->usb_msflag ? 1 : 0);
+	return 0;
+}
+
+static int k618_usb_msflag_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, k618_usb_msflag_show, pde_data(inode));
+}
+
+static ssize_t k618_usb_msflag_write(struct file *file, const char __user *buf,
+				     size_t count, loff_t *ppos)
+{
+	struct eusb2_repeater *er = pde_data(file_inode(file));
+	char kbuf[8];
+	size_t n = min(count, sizeof(kbuf) - 1);
+	bool val;
+
+	if (copy_from_user(kbuf, buf, n))
+		return -EFAULT;
+	kbuf[n] = '\\0';
+	if (kstrtobool(kbuf, &val))
+		return -EINVAL;
+	er->usb_msflag = val;
+	return count;
+}
+
+static const struct proc_ops k618_usb_msflag_ops = {
+	.proc_open	= k618_usb_msflag_open,
+	.proc_read	= seq_read,
+	.proc_write	= k618_usb_msflag_write,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
+
+static int k618_enable_msflag_show(struct seq_file *m, void *v)
+{
+	struct eusb2_repeater *er = m->private;
+
+	seq_printf(m, "%d\\n", er->en_msflag ? 1 : 0);
+	return 0;
+}
+
+static int k618_enable_msflag_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, k618_enable_msflag_show, pde_data(inode));
+}
+
+static const struct proc_ops k618_enable_msflag_ops = {
+	.proc_open	= k618_enable_msflag_open,
+	.proc_read	= seq_read,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
+
+static void k618_eusb2_ms_create_procfs(struct eusb2_repeater *er)
+{
+	er->proc_usb_msflag = proc_create_data("usb_msflag", 0644, NULL,
+					       &k618_usb_msflag_ops, er);
+	er->proc_enable_msflag = proc_create_data("enable_msflag", 0444, NULL,
+						  &k618_enable_msflag_ops, er);
+}
+
+static int k618_eusb2_read_host_overrides(struct device *dev, struct eusb2_repeater *er)
+{
+	u32 platform = k618_eusb2_hwid("hwid.project=");
+	u32 country = (k618_eusb2_hwid("hwid.hwid_value=") >> 20) & 0xf;
+	bool is_ms_platform = platform <= 7 && ((1U << platform) & 0x86U);
+	int ret;
+
+	if (is_ms_platform && country == 0 &&
+	    of_find_property(dev->of_node, "qcom,param-override-seq-host-ms", NULL)) {
+		ret = eusb2_repeater_read_overrides(dev, "qcom,param-override-seq-host-ms",
+				&er->host_param_override_seq, &er->host_param_override_seq_cnt);
+		if (!ret)
+			dev_info(dev, "k618: eusb2 repeater using CN host-ms tuning (project=%u)\\n",
+				 platform);
+		return ret;
+	}
+
+	if (of_find_property(dev->of_node, "qcom,param-override-seq-host", NULL))
+		ret = eusb2_repeater_read_overrides(dev, "qcom,param-override-seq-host",
+				&er->host_param_override_seq, &er->host_param_override_seq_cnt);
+	else
+		ret = eusb2_repeater_read_overrides(dev, "qcom,host-param-override-seq",
+				&er->host_param_override_seq, &er->host_param_override_seq_cnt);
+	if (ret < 0)
+		return ret;
+
+	if (is_ms_platform && country != 0 &&
+	    of_find_property(dev->of_node, "qcom,param-override-seq-host-ms", NULL)) {
+		ret = eusb2_repeater_read_overrides(dev, "qcom,param-override-seq-host-ms",
+				&er->host_ms_param_override_seq,
+				&er->host_ms_param_override_seq_cnt);
+		if (ret < 0)
+			return ret;
+		er->en_msflag = true;
+		dev_info(dev, "k618: eusb2 repeater Global host-ms switch enabled (project=%u)\\n",
+			 platform);
+	}
+	return 0;
+}
+
+"""
+
 INSERTS = [
+    ("drivers/power/supply/qti_battery_charger.c", "static const int battery_prop_map[BATT_PROP_MAX] = {\n",
+     K618_BATT_ENUM_MAP, "before"),
+    ("drivers/usb/repeater/repeater-qti-pmic-eusb2.c", "static int eusb2_repeater_probe(struct platform_device *pdev)\n",
+     K618_EUSB2_MS_HELPERS, "before"),
     ("drivers/soc/qcom/dcvs/dcvs.c", "static struct qcom_dcvs_data\t*dcvs_data;\n",
      K618_DDR_MAX_PARAM, "after"),
     ("drivers/soc/qcom/dcvs/dcvs.c", "\thw->table_len = ret;\n",
@@ -765,9 +1262,268 @@ def fix_file(path, rel):
     return False
 
 
+K618_HAPTICS_HWID = """/*
+ * k618: Xiaomi SM8550 haptics driver ported from fuxi-t-oss with runtime hwid.project dispatch
+ * (1=nuwa, 2=fuxi, 4=socrates) and boot-time XBL f0 sanity protection (QCOM_HAPTIC_F0_PROTECT).
+ */
+#ifndef QCOM_HAPTIC_F0_PROTECT
+#define QCOM_HAPTIC_F0_PROTECT 1
+#endif
+
+static u32 k618_haptics_project(void)
+{
+	static u32 cached = U32_MAX;
+	struct device_node *chosen;
+	const char *args, *p;
+
+	if (cached != U32_MAX)
+		return cached;
+	cached = 0;
+	chosen = of_find_node_by_path("/chosen");
+	if (!chosen)
+		return 0;
+	if (!of_property_read_string(chosen, "bootargs", &args)) {
+		p = strstr(args, "hwid.project=");
+		if (p)
+			cached = (u32)simple_strtoul(p + 13, NULL, 0);
+	}
+	of_node_put(chosen);
+	return cached;
+}
+
+static inline bool k618_haptics_has_wls_backcharge(void)
+{
+	u32 p = k618_haptics_project();
+
+	return p == 1 || p == 2 || p == 5;
+}
+
+static inline bool k618_haptics_is_nuwa(void)
+{
+	return k618_haptics_project() == 1;
+}
+
+static inline bool k618_haptics_is_fuxi_or_socrates(void)
+{
+	u32 p = k618_haptics_project();
+
+	return p == 2 || p == 4;
+}
+
+static inline bool k618_haptics_needs_stop_delay(void)
+{
+	u32 p = k618_haptics_project();
+
+	return p == 1 || p == 2 || p == 4;
+}
+
+"""
+
+
+def port_mi_haptics(soc):
+    """Replace OnePlus SM8850 qcom-hv-haptics.c with Xiaomi SM8550 (fuxi-t-oss) ported to 6.18."""
+    dst = os.path.join(soc, "drivers/input/misc/qcom-hv-haptics.c")
+    src = os.path.normpath(os.path.join(soc, "..", "src/fuxi/drivers/input/misc/qcom-hv-haptics.c"))
+    if not (os.path.isfile(dst) and os.path.isfile(src)):
+        return False
+    cur = open(dst, encoding="utf-8", errors="surrogateescape").read()
+    if "k618_haptics_project" in cur:
+        return False
+    text = open(src, encoding="utf-8", errors="surrogateescape").read()
+    text = text.replace(
+        "#include <linux/uaccess.h>\n",
+        "#include <linux/uaccess.h>\n#include <linux/vmalloc.h>\n",
+        1,
+    )
+    text = text.replace("#define CREATE_TRACE_POINTS\n", K618_HAPTICS_HWID + "#define CREATE_TRACE_POINTS\n", 1)
+    # 6.4+ const class/class_attribute signatures
+    text = re.sub(r"(?<!const )\bstruct class \*c,", "const struct class *c,", text)
+    text = re.sub(r"(?<!const )\bstruct class_attribute \*attr", "const struct class_attribute *attr", text)
+    # Convert parenthesized hrtimer_init that generic sweep cannot match
+    text = text.replace(
+        "\thrtimer_init(&(g_mhaptic.delay_off_timer), CLOCK_MONOTONIC, HRTIMER_MODE_REL);\n"
+        "\tg_mhaptic.delay_off_timer.function = haptics_disable_fifo_delay_timer;\n",
+        "\thrtimer_setup(&g_mhaptic.delay_off_timer, haptics_disable_fifo_delay_timer,\n"
+        "\t\t\tCLOCK_MONOTONIC, HRTIMER_MODE_REL);\n",
+        1,
+    )
+    # Runtime hwid.project dispatch replacing compile-time CONFIG_TARGET_PRODUCT_* macros
+    text = text.replace(
+        "#if defined(CONFIG_TARGET_PRODUCT_NUWA) || defined(CONFIG_TARGET_PRODUCT_FUXI)\n"
+        "\tstruct power_supply\t\t*wls_psy;\n"
+        "#endif\n",
+        "\tstruct power_supply\t\t*wls_psy;\n",
+        1,
+    )
+    text = text.replace(
+        "#if defined(CONFIG_TARGET_PRODUCT_NUWA) || defined(CONFIG_TARGET_PRODUCT_FUXI)\n"
+        "static bool get_wls_backcharge_enable(struct haptics_chip *chip) {\n"
+        "\tint rc;\n"
+        "\tunion power_supply_propval val;\n",
+        "static bool get_wls_backcharge_enable(struct haptics_chip *chip) {\n"
+        "\tint rc;\n"
+        "\tunion power_supply_propval val;\n\n"
+        "\tif (!k618_haptics_has_wls_backcharge())\n"
+        "\t\treturn false;\n",
+        1,
+    )
+    text = text.replace(
+        "\tdev_err(chip->dev, \"Couldn't get wls_backcharge_enable, wsl_psy is null!\");\n"
+        "\treturn false;\n}\n#endif\n",
+        "\tdev_err(chip->dev, \"Couldn't get wls_backcharge_enable, wsl_psy is null!\");\n"
+        "\treturn false;\n}\n",
+        1,
+    )
+    text = re.sub(
+        r"#if defined\(CONFIG_TARGET_PRODUCT_NUWA\) \|\| defined\(CONFIG_TARGET_PRODUCT_FUXI\)\n"
+        r"(\tif \(get_wls_backcharge_enable\(chip\)\) \{\n(?:.*\n){1,4}\t\}\n)"
+        r"#endif\n",
+        r"\1",
+        text,
+    )
+    text = text.replace(
+        "#ifdef CONFIG_TARGET_PRODUCT_FUXI\n"
+        "\tchip->custom_effect->vmax_mv = 7200;\n"
+        "#elif defined(CONFIG_TARGET_PRODUCT_NUWA)\n"
+        "\tchip->custom_effect->vmax_mv = 8000;\n"
+        "#elif defined(CONFIG_TARGET_PRODUCT_SOCRATES)\n"
+        "\tchip->custom_effect->vmax_mv = 7800;\n"
+        "#else\n"
+        "\tchip->custom_effect->vmax_mv = chip->config.vmax_mv;\n"
+        "#endif\n",
+        "\tswitch (k618_haptics_project()) {\n"
+        "\tcase 2: /* fuxi */\n"
+        "\t\tchip->custom_effect->vmax_mv = 7200;\n"
+        "\t\tbreak;\n"
+        "\tcase 1: /* nuwa */\n"
+        "\t\tchip->custom_effect->vmax_mv = 8000;\n"
+        "\t\tbreak;\n"
+        "\tcase 4: /* socrates */\n"
+        "\t\tchip->custom_effect->vmax_mv = 7800;\n"
+        "\t\tbreak;\n"
+        "\tdefault:\n"
+        "\t\tchip->custom_effect->vmax_mv = chip->config.vmax_mv;\n"
+        "\t\tbreak;\n"
+        "\t}\n",
+        1,
+    )
+    text = text.replace(
+        "#if (defined CONFIG_TARGET_PRODUCT_FUXI) || (defined CONFIG_TARGET_PRODUCT_NUWA) || (defined CONFIG_TARGET_PRODUCT_SOCRATES)\n"
+        "#define FIFO_PLAY_STOP_DELAY 9\n"
+        "\t\tmsleep(FIFO_PLAY_STOP_DELAY);\n"
+        "\t\tdev_info(chip->dev, \"fifo play stop delay %d ms\\n\", FIFO_PLAY_STOP_DELAY);\n"
+        "#endif\n",
+        "\t\tif (k618_haptics_needs_stop_delay()) {\n"
+        "\t\t\tmsleep(9);\n"
+        "\t\t\tdev_dbg(chip->dev, \"fifo play stop delay 9 ms\\n\");\n"
+        "\t\t}\n",
+        1,
+    )
+    text = text.replace(
+        "#ifdef CONFIG_TARGET_PRODUCT_NUWA\n"
+        "#define LRA_CALIBRATION_VMAX_HDRM_MV\t1000\n"
+        "#else\n"
+        "#define LRA_CALIBRATION_VMAX_HDRM_MV\t500\n"
+        "#endif\n",
+        "#define LRA_CALIBRATION_VMAX_HDRM_MV (k618_haptics_is_nuwa() ? 1000 : 500)\n",
+        1,
+    )
+    text = text.replace(
+        "#if (defined CONFIG_TARGET_PRODUCT_SOCRATES) || (defined CONFIG_TARGET_PRODUCT_FUXI)\n"
+        "\trc = haptics_config_openloop_lra_period(chip,5714);\n"
+        "#else\n"
+        "\trc = haptics_config_openloop_lra_period(chip, chip->config.t_lra_us);\n"
+        "#endif\n",
+        "\trc = haptics_config_openloop_lra_period(chip,\n"
+        "\t\t\tk618_haptics_is_fuxi_or_socrates() ? 5714 : chip->config.t_lra_us);\n",
+        1,
+    )
+    text = text.replace(
+        "#if (defined CONFIG_TARGET_PRODUCT_SOCRATES) || (defined CONFIG_TARGET_PRODUCT_FUXI)\n"
+        "\trc = haptics_set_vmax_mv(chip, 1400);\n"
+        "#else\n"
+        "\trc = haptics_set_vmax_mv(chip, vmax_mv);\n"
+        "#endif\n",
+        "\trc = haptics_set_vmax_mv(chip,\n"
+        "\t\t\tk618_haptics_is_fuxi_or_socrates() ? 1400 : vmax_mv);\n",
+        1,
+    )
+    text = text.replace(
+        "#ifdef CONFIG_TARGET_PRODUCT_NUWA\n"
+        "\trc = haptics_set_vmax_headroom_mv(chip, LRA_CALIBRATION_VMAX_HDRM_MV);\n"
+        "\tif (rc < 0)\n"
+        "\t\tdev_err(chip->dev, \"config VMAX_HDRM failed, rc=%d\\n\", rc);\n"
+        "#endif\n",
+        "\tif (k618_haptics_is_nuwa()) {\n"
+        "\t\trc = haptics_set_vmax_headroom_mv(chip, LRA_CALIBRATION_VMAX_HDRM_MV);\n"
+        "\t\tif (rc < 0)\n"
+        "\t\t\tdev_err(chip->dev, \"config VMAX_HDRM failed, rc=%d\\n\", rc);\n"
+        "\t}\n",
+        1,
+    )
+    # Remove stale duplicate qcom,effect-id read in haptics_parse_per_effect_dt() (both callers
+    # already read effect-id / primitive-id, so keeping it breaks every primitive_* DT child).
+    text = text.replace(
+        "\trc = of_property_read_u32(node, \"qcom,effect-id\", &effect->id);\n"
+        "\tif (rc < 0) {\n"
+        "\t\tdev_err(chip->dev, \"read qcom,effect-id failed, rc=%d\\n\",\n"
+        "\t\t\t\trc);\n"
+        "\t\treturn rc;\n"
+        "\t}\n\n",
+        "",
+        1,
+    )
+    # Fix missing format argument in probe/parse error logs and 6.10+ void platform_driver.remove
+    text = text.replace(
+        "dev_err(chip->dev, \"parse primitive %d failed, rc=%d\\n\",\n\t\t\t\t\ti);",
+        "dev_err(chip->dev, \"parse primitive %d failed, rc=%d\\n\",\n\t\t\t\t\ti, rc);",
+        1,
+    )
+    text = text.replace(
+        "dev_err(chip->dev, \"parse effect %d failed, rc=%d\\n\",\n\t\t\t\t\ti);",
+        "dev_err(chip->dev, \"parse effect %d failed, rc=%d\\n\",\n\t\t\t\t\ti, rc);",
+        1,
+    )
+    text = text.replace(
+        "dev_err(chip->dev, \"register hap_class failed, rc=%d\\n\");",
+        "dev_err(chip->dev, \"register hap_class failed, rc=%d\\n\", rc);",
+        1,
+    )
+    text = text.replace(
+        "static int haptics_remove(struct platform_device *pdev)\n",
+        "static void haptics_remove(struct platform_device *pdev)\n",
+        1,
+    )
+    text = text.replace(
+        "\tdev_set_drvdata(chip->dev, NULL);\n\n\treturn 0;\n}\n",
+        "\tdev_set_drvdata(chip->dev, NULL);\n}\n",
+        1,
+    )
+    open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="").write(text)
+    return True
+
+
+def sync_ufs_mi(soc):
+    """Keep soc/drivers/ufs/host/ufs-qcom-mi.c synced with kernel-6.18/k618_ufs_mi.c."""
+    dst = os.path.join(soc, "drivers/ufs/host/ufs-qcom-mi.c")
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "k618_ufs_mi.c")
+    if not (os.path.isfile(dst) and os.path.isfile(src)):
+        return False
+    want = open(src, encoding="utf-8", errors="surrogateescape").read()
+    cur = open(dst, encoding="utf-8", errors="surrogateescape").read()
+    if cur == want:
+        return False
+    open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="").write(want)
+    return True
+
+
 def main(argv):
     soc = argv[1].rstrip("/")
     changed = []
+    if port_mi_haptics(soc):
+        changed.append("drivers/input/misc/qcom-hv-haptics.c (ported from fuxi)")
+    if sync_ufs_mi(soc):
+        changed.append("drivers/ufs/host/ufs-qcom-mi.c (synced from k618_ufs_mi.c)")
     for dp, _dn, fns in os.walk(soc):
         if "/.git" in dp or dp.endswith("/gen"):
             continue

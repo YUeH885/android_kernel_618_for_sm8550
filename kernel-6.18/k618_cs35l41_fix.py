@@ -169,11 +169,14 @@ static int k618_fs_load(struct cs35l41_private *cs35l41, unsigned int idx)
 	if (!ret && (count < 0 || n != count))
 		ret = -EINVAL;
 	if (!ret) {
-		k->fs_vals[idx] = devm_kmemdup(cs35l41->dev, vals, count * sizeof(*vals),
-					       GFP_KERNEL);
-		k->fs_count[idx] = count;
-		if (!k->fs_vals[idx])
+		__be32 *dup = devm_kmemdup(cs35l41->dev, vals, count * sizeof(*vals),
+					   GFP_KERNEL);
+		if (!dup) {
 			ret = -ENOMEM;
+		} else {
+			k->fs_count[idx] = count;
+			k->fs_vals[idx] = dup;
+		}
 	}
 	kfree(vals);
 	if (ret)
@@ -183,7 +186,7 @@ static int k618_fs_load(struct cs35l41_private *cs35l41, unsigned int idx)
 	return ret;
 }
 
-static int k618_do_fast_switch(struct cs35l41_private *cs35l41)
+static int k618_do_fast_switch_locked(struct cs35l41_private *cs35l41)
 {
 	struct k618_cs35l41 *k = &cs35l41->k618;
 	unsigned int idx = k->fs_index;
@@ -223,10 +226,12 @@ static void k618_fast_switch_pending(struct cs35l41_private *cs35l41)
 {
 	struct k618_cs35l41 *k = &cs35l41->k618;
 
-	if (!k->fs_pending || !cs35l41->dsp.cs_dsp.running)
-		return;
-	k->fs_pending = false;
-	k618_do_fast_switch(cs35l41);
+	mutex_lock(&k->fs_lock);
+	if (k->fs_pending && cs35l41->dsp.cs_dsp.running) {
+		k->fs_pending = false;
+		k618_do_fast_switch_locked(cs35l41);
+	}
+	mutex_unlock(&k->fs_lock);
 }
 
 static struct cs35l41_private *k618_priv(struct snd_kcontrol *kcontrol)
@@ -336,17 +341,23 @@ static int k618_fs_file_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_v
 
 	if (idx >= k->fs_num)
 		return -EINVAL;
-	if (idx == k->fs_index || !k->fs_en)
+	mutex_lock(&k->fs_lock);
+	if (idx == k->fs_index || !k->fs_en) {
+		mutex_unlock(&k->fs_lock);
 		return 0;
+	}
 	k->fs_index = idx;
-	if (!k618_fast_switch)
+	if (!k618_fast_switch) {
+		mutex_unlock(&k->fs_lock);
 		return 1;
+	}
 	if (cs35l41->dsp.cs_dsp.running) {
 		k->fs_pending = false;
-		k618_do_fast_switch(cs35l41);
+		k618_do_fast_switch_locked(cs35l41);
 	} else {
 		k->fs_pending = true;
 	}
+	mutex_unlock(&k->fs_lock);
 
 	return 1;
 }
@@ -494,6 +505,7 @@ static void k618_cs35l41_pdata(struct cs35l41_private *cs35l41)
 		regmap_update_bits(cs35l41->regmap, CS35L41_DTEMP_WARN_THLD,
 				   CS35L41_TEMP_THLD_MASK, val);
 
+	mutex_init(&k->fs_lock);
 	n = device_property_string_array_count(dev, "cirrus,fast-switch");
 	if (n <= 0 || n > 8)
 		return;
@@ -542,6 +554,7 @@ EDITS = [
      "\tu32 cal_r;\t\t\t/* \"Calibration Resistance\", applied when protection starts */\n"
      "\tu32 cal_ambient;\t\t/* \"Ambient Temperature\", for the calibration firmware */\n"
      "\tbool fs_en;\t\t\t/* \"Fast Use Case Switch Enable\" */\n"
+     "\tstruct mutex fs_lock;\t\t/* serializes fast-switch load and DSP apply */\n"
      "\tbool fs_pending;\t\t/* a delta chosen while the DSP was not running */\n"
      "\tunsigned int fs_index;\t\t/* \"Fast Use Case Delta File\" */\n"
      "\tunsigned int fs_num;\n"

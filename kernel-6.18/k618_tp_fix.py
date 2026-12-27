@@ -1275,14 +1275,33 @@ EDITS += [
      '\t\t\tCOMP_CODEC("wcd938x_codec", "wcd938x_cdc"),\n'
      '\t\t\tCOMP_CODEC("wcd939x_codec", "wcd939x_cdc"),\n'),
 
-    # --- EVA. 6.13 replaced file->f_count with the biased file_ref_t file->f_ref: file_ref_get()
-    # --- is the "take one reference unless the file is already dead" this spelled out, and
-    # --- file_ref_inc() adds each further one, which is legal once one is held. The one caller
-    # --- asks for a single reference, so the loop body does not run.
+    # --- EVA. 6.13 replaced file->f_count with the biased file_ref_t file->f_ref, and 6.7+
+    # --- filp_cachep uses SLAB_TYPESAFE_BY_RCU. Re-validate the fdtable slot after file_ref_get()
+    # --- and check f_mode only after holding a verified reference.
     ("eva-kernel-515/msm/eva/msm_cvp_buf.c",
-     "\t\telse if (!atomic_long_add_unless(&file->f_count, refs, 0))\n\t\t\tgoto loop;",
-     "\t\telse if (!file_ref_get(&file->f_ref))\n\t\t\tgoto loop;\n"
-     "\t\telse\n\t\t\twhile (refs-- > 1)\n\t\t\t\tfile_ref_inc(&file->f_ref);"),
+     "\tif (file) {\n"
+     "\t\t/* File object ref couldn't be taken.\n"
+     "\t\t * dup2() atomicity guarantee is the reason\n"
+     "\t\t * we loop to catch the new file (or NULL pointer)\n"
+     "\t\t */\n"
+     "\t\tif (file->f_mode & mask)\n"
+     "\t\t\tfile = NULL;\n"
+     "\t\telse if (!atomic_long_add_unless(&file->f_count, refs, 0))\n\t\t\tgoto loop;\n\t}",
+     "\tif (file) {\n"
+     "\t\t/* k618: SLAB_TYPESAFE_BY_RCU-safe fd lookup with slot re-validation */\n"
+     "\t\tif (!file_ref_get(&file->f_ref))\n"
+     "\t\t\tgoto loop;\n"
+     "\t\tif (unlikely(files_lookup_fd_raw(files, fd) != file)) {\n"
+     "\t\t\tfput(file);\n"
+     "\t\t\tgoto loop;\n"
+     "\t\t}\n"
+     "\t\tif (file->f_mode & mask) {\n"
+     "\t\t\tfput(file);\n"
+     "\t\t\tfile = NULL;\n"
+     "\t\t} else {\n"
+     "\t\t\twhile (refs-- > 1)\n"
+     "\t\t\t\tfile_ref_inc(&file->f_ref);\n"
+     "\t\t}\n\t}"),
 
     # the lock that stands in for drm_device.struct_mutex (see SWEEPS): declared where the GEM
     # functions it guards are declared, defined once in the driver's main file
@@ -1614,6 +1633,8 @@ static void k618_cvp_icc_props(struct iris_hfi_device *device)
 		if (!src || !dst || !src->phandle || !dst->phandle) {
 			dprintk(CVP_ERR, \"k618: bus %s: no NoC provider for %d -> %d\\n\",
 				bus->name, bus->master, bus->slave);
+			of_node_put(src);
+			of_node_put(dst);
 			goto fail;
 		}
 		cells[i++] = cpu_to_be32(src->phandle);
@@ -1625,20 +1646,29 @@ static void k618_cvp_icc_props(struct iris_hfi_device *device)
 		dprintk(CVP_WARN, \"k618: bus %s: %pOFn %d -> %pOFn %d\\n\",
 			bus->name, src, bus->master, dst, bus->slave);
 	}
-	ic->name = \"interconnects\";
+	ic->name = kstrdup(\"interconnects\", GFP_KERNEL);
+	names->name = kstrdup(\"interconnect-names\", GFP_KERNEL);
+	if (!ic->name || !names->name)
+		goto fail;
 	ic->length = n * 4 * sizeof(__be32);
 	ic->value = ic + 1;
-	names->name = \"interconnect-names\";
 	names->length = len;
 	names->value = names + 1;
 	if (of_add_property(np, ic)) {
 		dprintk(CVP_ERR, \"k618: cannot add interconnects to %pOF\\n\", np);
 		goto fail;
 	}
-	if (of_add_property(np, names))
+	if (of_add_property(np, names)) {
 		dprintk(CVP_ERR, \"k618: cannot add interconnect-names to %pOF\\n\", np);
+		kfree(names->name);
+		kfree(names);
+	}
 	return;
 fail:
+	if (ic)
+		kfree(ic->name);
+	if (names)
+		kfree(names->name);
 	kfree(ic);
 	kfree(names);
 }
@@ -2536,7 +2566,7 @@ EDITS += [
      "#endif\n"
      "}\n",
      """/* Device compatibility. */
-static bool k618_fd_secure;
+static bool k618_fd_secure = true;
 module_param(k618_fd_secure, bool, 0644);
 MODULE_PARM_DESC(k618_fd_secure, \"k618: the FD output may be secure, as on 5.15 (face unlock)\");
 
@@ -3838,7 +3868,7 @@ static int k618_ultra_read_data(struct cam_ois_ctrl_t *o_ctrl, struct i2c_settin
 				CAM_ERR(CAM_OIS, "k618: failed: seq read I2C settings: %d", rc);
 				return rc;
 			}
-			prev = len;
+			prev += len;
 		} else if (i2c_list->op_code == CAM_SENSOR_I2C_READ_RANDOM) {
 			len = s->data_type * s->size;
 			if (len > s->read_buff_len || len < s->size || prev > s->read_buff_len - len) {
@@ -3861,7 +3891,7 @@ static int k618_ultra_read_data(struct cam_ois_ctrl_t *o_ctrl, struct i2c_settin
 					buf += s->data_type;
 				}
 			}
-			prev = len;
+			prev += len;
 		}
 	}
 	return rc;
@@ -4974,11 +5004,6 @@ EDITS += [
      "\t\t\t\t\trsrc_data->common_data->secure_mode,\n"
      "\t\t\t\t\tmode, rsrc_data->out_type,\n"
      "\t\t\t\t\trsrc_data->common_data->num_sec_out);\n"),
-
-
-    ("camera-kernel/drivers/cam_utils/cam_compat.c",
-     "static bool k618_fd_secure;\n",
-     "static bool k618_fd_secure = true;\n"),
 ]
 
 EDITS += [
@@ -5009,8 +5034,8 @@ EDITS += [
      "\t\tidx, ion_fd, mapping_info->i_ino,\n"
      "\t\tiommu_cb_set.cb_info[idx].dev->of_node,\n"
      "\t\t*paddr_ptr, *len_ptr);\n",
-     "\t/* k618: camera 20 -- every protected buffer, as the hardware gets it */\n"
-     "\tCAM_INFO(CAM_SMMU,\n"
+     "\t/* k618: camera 20 -- protected buffer mapping debug trace */\n"
+     "\tCAM_DBG(CAM_SMMU,\n"
      "\t\t\"k618: protected buffer: cb %s, fd %d, inode %lu, dma-buf %zu bytes, addr 0x%llx, len %zu, dir %d\",\n"
      "\t\tiommu_cb_set.cb_info[idx].name[0], ion_fd, mapping_info->i_ino,\n"
      "\t\t(size_t)dmabuf->size, *paddr_ptr, *len_ptr, dma_dir);\n"),
@@ -5022,9 +5047,9 @@ EDITS += [
      "\t}\n"
      "\tmutex_unlock(&rsrc_data->common_data->bus_mutex);\n"
      "\n"
-     "\t/* k618: camera 20 -- which output ports of a secure session are secure */\n"
+     "\t/* k618: camera 20 -- secure output port debug trace */\n"
      "\tif (secure_caps || mode)\n"
-     "\t\tCAM_INFO(CAM_ISP,\n"
+     "\t\tCAM_DBG(CAM_ISP,\n"
      "\t\t\t\"k618: VFE:%u out_type %u (res 0x%x): asked mode %u, port mode %u, can be secure %u, secure outs %u\",\n"
      "\t\t\tver3_bus_priv->common_data.core_index, rsrc_data->out_type,\n"
      "\t\t\tout_acquire_args->out_port_info->res_type, mode, rsrc_data->secure_mode,\n"
@@ -5393,7 +5418,8 @@ EDITS += [
      "\t\t\tfilep->private_data = NULL;\n"
      "\t\t}\n"
      "\t}\n\n"
-     "\tif (IS_ERR_OR_NULL(session) && k_ioctl.id != SYNX_INITIALIZE) {\n"),
+     "\tif (IS_ERR_OR_NULL(session) && k_ioctl.id != SYNX_INITIALIZE &&\n"
+     "\t    k_ioctl.id != SYNX_INITIALIZE_V3) {\n"),
     # --- synx v1 3. open makes the session, as 5.15's did
     ("synx-kernel/msm/synx/synx.c",
      "\tdprintk(SYNX_VERB, \"Enter pid: %d\\n\", current->pid);\n\tfilep->private_data = NULL;\n",
@@ -5574,11 +5600,227 @@ EDITS += [
     ("wlan/platform/cnss2/qmi.c",
      "\t\tsnprintf(filename_tmp, filename_len, REGDB_FILE_NAME);\n",
      "\t\tsnprintf(filename_tmp, filename_len, \"%s\", k618_regdb_name);\n"),
-    # TEST BOOTS ONLY: cnss_pr_dbg() to the kernel log as the phone's 5.15 dmesg has it (power-up,
-    # enumeration, QMI, BDF steps); without it the 6.18 log shows none of the sequence
+    # Keep production INFO_LOG level in cnss2/debug.c (revert bring-up DEBUG_LOG if present).
     ("wlan/platform/cnss2/debug.c",
-     "#define DEFAULT_KERNEL_LOG_LEVEL\t\tINFO_LOG\n",
-     "#define DEFAULT_KERNEL_LOG_LEVEL\t\tDEBUG_LOG\t/* k618: test boots */\n"),
+     "#define DEFAULT_KERNEL_LOG_LEVEL\t\tDEBUG_LOG\t/* k618: test boots */\n",
+     "#define DEFAULT_KERNEL_LOG_LEVEL\t\tINFO_LOG\n"),
+    # Remove C-style #ifdef OPLUS_FEATURE_* lines in WLAN Kbuilds that Make treats as comments,
+    # unconditionally enabling buggy OnePlus RX EAPOL/DHCP uevent and FT IE hooks.
+    ("wlan/platform/Kbuild",
+     "#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT\n"
+     "KBUILD_CPPFLAGS += -DOPLUS_FEATURE_WIFI_VENDOR_FT\n"
+     "#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */\n",
+     "# k618: OPLUS_FEATURE_WIFI_VENDOR_FT disabled\n"),
+    ("wlan/platform/Kbuild",
+     "#ifdef OPLUS_FEATURE_SOFTAP_DCS_SWITCH\n"
+     "KBUILD_CPPFLAGS += -DOPLUS_FEATURE_SOFTAP_DCS_SWITCH\n"
+     "#endif /* OPLUS_FEATURE_SOFTAP_DCS_SWITCH */\n",
+     "# k618: OPLUS_FEATURE_SOFTAP_DCS_SWITCH disabled\n"),
+    ("wlan/qcacld-3.0/Kbuild",
+     "#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT\n"
+     "KBUILD_CPPFLAGS += -DOPLUS_FEATURE_WIFI_VENDOR_FT\n"
+     "#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */\n"
+     "\n"
+     "#ifdef OPLUS_FEATURE_SOFTAP_DCS_SWITCH\n"
+     "KBUILD_CPPFLAGS += -DOPLUS_FEATURE_SOFTAP_DCS_SWITCH\n",
+     "# k618: OPLUS_FEATURE_WIFI_VENDOR_FT and OPLUS_FEATURE_SOFTAP_DCS_SWITCH disabled\n"),
+    # Restore commented-out OPLUS guards in WLAN scoring and HDD WSA uevent helpers.
+    ("wlan/qca-wifi-host-cmn/umac/mlme/connection_mgr/core/src/wlan_cm_bss_scoring.c",
+     "\t//#ifdef OPLUS_BUG_STABILITY\n"
+     "\tif (!entry->ie_list.rsn) {\n"
+     "\t\tmlme_debug(QDF_MAC_ADDR_FMT \": RSN IE not present, is allowed: %d\",\n"
+     "\t\t\t   QDF_MAC_ADDR_REF(entry->bssid.bytes), WLAN_CRYPTO_NONE_OEM_EHT_CFG_ALLOWED(oem_eht_cfg));\n"
+     "\t\treturn WLAN_CRYPTO_NONE_OEM_EHT_CFG_ALLOWED(oem_eht_cfg);\n"
+     "\t}\n"
+     "\t//#endif /* OPLUS_BUG_STABILITY */\n",
+     "#ifdef OPLUS_BUG_STABILITY\n"
+     "\tif (!entry->ie_list.rsn) {\n"
+     "\t\tmlme_debug(QDF_MAC_ADDR_FMT \": RSN IE not present, is allowed: %d\",\n"
+     "\t\t\t   QDF_MAC_ADDR_REF(entry->bssid.bytes), WLAN_CRYPTO_NONE_OEM_EHT_CFG_ALLOWED(oem_eht_cfg));\n"
+     "\t\treturn WLAN_CRYPTO_NONE_OEM_EHT_CFG_ALLOWED(oem_eht_cfg);\n"
+     "\t}\n"
+     "#endif /* OPLUS_BUG_STABILITY */\n"),
+    ("wlan/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c",
+     "//#ifdef OPLUS_FEATURE_WIFI_WSA\n"
+     "//Add for STBC&MRC\n"
+     "\tif (!ret && (latency_level == QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_LOW)) {\n"
+     "\t\tsend_oplus_uevent(\"forcestbc=status:Success,enable=True\");\n"
+     "\t#ifdef OPLUS_BUG_STABILITY\n"
+     "\t// Add for: extended latency level\n"
+     "\t} else if (!ret && (latency_level == OPLUS_CONFIG_LATENCY_LEVEL_LOW_EXTENDED)) {\n"
+     "\t\tsend_oplus_uevent(\"forcestbc=status:Success,enable=True\");\n"
+     "\t#endif /* OPLUS_BUG_STABILITY */\n"
+     "\t} else {\n"
+     "\t\tsend_oplus_uevent(\"forcestbc=status:Success,enable=False\");\n"
+     "\t}\n"
+     "//#endif /* OPLUS_FEATURE_WIFI_WSA */\n",
+     "#ifdef OPLUS_FEATURE_WIFI_WSA\n"
+     "\tif (!ret && (latency_level == QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_LOW)) {\n"
+     "\t\tsend_oplus_uevent(\"forcestbc=status:Success,enable=True\");\n"
+     "\t} else {\n"
+     "\t\tsend_oplus_uevent(\"forcestbc=status:Success,enable=False\");\n"
+     "\t}\n"
+     "#endif /* OPLUS_FEATURE_WIFI_WSA */\n"),
+    ("wlan/qcacld-3.0/core/hdd/src/wlan_hdd_cfg80211.c",
+     "//#ifdef OPLUS_FEATURE_WIFI_WSA\n"
+     "//Add for STBC&MRC\n"
+     "\tif (link_info->adapter->device_mode != QDF_SAP_MODE) {\n"
+     "\t\tif (QDF_IS_STATUS_SUCCESS(ret) && (nss == 1)) {\n"
+     "\t\t\tsend_oplus_uevent(\"forcemrc=status:Success,enable=True\");\n"
+     "\t\t} else if (QDF_IS_STATUS_SUCCESS(ret) && (nss == 2)) {\n"
+     "\t\t\tsend_oplus_uevent(\"forcemrc=status:Success,enable=False\");\n"
+     "\t\t} else {\n"
+     "\t\t\tsend_oplus_uevent(\"forcemrc=status:Fail,reason=SendActionFail\");\n"
+     "\t\t}\n"
+     "\t}\n"
+     "//#endif /* OPLUS_FEATURE_WIFI_WSA */\n",
+     "#ifdef OPLUS_FEATURE_WIFI_WSA\n"
+     "\tif (link_info->adapter->device_mode != QDF_SAP_MODE) {\n"
+     "\t\tif (QDF_IS_STATUS_SUCCESS(ret) && (nss == 1)) {\n"
+     "\t\t\tsend_oplus_uevent(\"forcemrc=status:Success,enable=True\");\n"
+     "\t\t} else if (QDF_IS_STATUS_SUCCESS(ret) && (nss == 2)) {\n"
+     "\t\t\tsend_oplus_uevent(\"forcemrc=status:Success,enable=False\");\n"
+     "\t\t} else {\n"
+     "\t\t\tsend_oplus_uevent(\"forcemrc=status:Fail,reason=SendActionFail\");\n"
+     "\t\t}\n"
+     "\t}\n"
+     "#endif /* OPLUS_FEATURE_WIFI_WSA */\n"),
+    ("wlan/qcacld-3.0/core/hdd/src/wlan_hdd_main.c",
+     "//#ifdef OPLUS_FEATURE_WIFI_WSA\n"
+     "//Add for STBC&MRC\n"
+     "int send_oplus_uevent(const char *src) {\n",
+     "#ifdef OPLUS_FEATURE_WIFI_WSA\n"
+     "int send_oplus_uevent(const char *src) {\n"),
+    ("wlan/qcacld-3.0/core/hdd/src/wlan_hdd_main.c",
+     "\treturn ret_val;\n"
+     "}\n"
+     "//#endif /* OPLUS_FEATURE_WIFI_WSA */\n",
+     "\treturn ret_val;\n"
+     "}\n"
+     "#endif /* OPLUS_FEATURE_WIFI_WSA */\n"),
+    # Match Xiaomi stock 5.15 mlme_cfg_on_psoc_enable: disable custom EDCA params on non-CN builds.
+    ("wlan/qcacld-3.0/components/mlme/core/src/wlan_mlme_main.c",
+     '#include "wlan_mlme_api.h"\n',
+     '#include "wlan_mlme_api.h"\n'
+     '#include "k618_wlan_hwid.h"\n'),
+    ("wlan/qcacld-3.0/components/mlme/core/src/wlan_mlme_main.c",
+     "\tedca_params->enable_edca_params =\n"
+     "\t\t\tcfg_get(psoc, CFG_EDCA_ENABLE_PARAM);\n",
+     "\tedca_params->enable_edca_params =\n"
+     "\t\t\tcfg_get(psoc, CFG_EDCA_ENABLE_PARAM);\n"
+     "\tif ((k618_wlan_hwid(\"hwid.hwid_value=\") >> 20) != 0)\n"
+     "\t\tedca_params->enable_edca_params = false;\n"),
+    # Fix NFC i2c_drv.c checking IRQ number with gpio_is_valid() (0 is valid GPIO but NO_IRQ),
+    # which spams "vbat irq wake enabled/disabled failed" on every suspend/resume and calls
+    # free_irq(0) on remove; also fix missing return; in 6.1+ void nfc_i2c_dev_remove().
+    ("../../nxp/opensource/driver/nfc/i2c_drv.c",
+     "\tif (!nfc_dev) {\n"
+     "\t\tpr_err(\"NxpDrv: %s: device doesn't exist anymore\\n\", __func__);\n"
+     "#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0))\n"
+     "\t\treturn -ENODEV;\n"
+     "#endif\n"
+     "\t}\n"
+     "\tif (nfc_dev->dev_ref_count > 0) {\n"
+     "\t\tpr_err(\"NxpDrv: %s: device already in use\\n\", __func__);\n"
+     "#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0))\n"
+     "\t\treturn -EBUSY;\n"
+     "#endif\n"
+     "\t}\n",
+     "\tif (!nfc_dev) {\n"
+     "\t\tpr_err(\"NxpDrv: %s: device doesn't exist anymore\\n\", __func__);\n"
+     "#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0))\n"
+     "\t\treturn -ENODEV;\n"
+     "#else\n"
+     "\t\treturn;\n"
+     "#endif\n"
+     "\t}\n"
+     "\tif (nfc_dev->dev_ref_count > 0) {\n"
+     "\t\tpr_err(\"NxpDrv: %s: device already in use\\n\", __func__);\n"
+     "#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0))\n"
+     "\t\treturn -EBUSY;\n"
+     "#else\n"
+     "\t\treturn;\n"
+     "#endif\n"
+     "\t}\n"),
+    ("../../nxp/opensource/driver/nfc/i2c_drv.c",
+     "if (gpio_is_valid(nfc_dev->nfc_vbat_monitor.irq_num)) {",
+     "if (nfc_dev->nfc_vbat_monitor.irq_num > 0) {"),
+    # Fix video-driver-515 UBSAN array-bounds trap (brk #0x5512) in print_sfr_message().
+    ("video-driver-515/driver/vidc/inc/msm_vidc_internal.h",
+     "struct msm_vidc_sfr {\n"
+     "\tu32 bufSize;\n"
+     "\tu8 rg_data[1];\n"
+     "};\n",
+     "struct msm_vidc_sfr {\n"
+     "\tu32 bufSize;\n"
+     "\tu8 rg_data[];\n"
+     "};\n"),
+    # Fix audio kalama.c passing whole struct snd_soc_dai_link by value to %s.
+    ("audio-kernel/asoc/kalama.c",
+     "\t\tdev_err(card->dev,\n"
+     "\t\t\t\"%s: snd_soc_get_pcm_runtime for %s failed!\\n\",\n"
+     "\t\t\t__func__, card->dai_link[0]);\n",
+     "\t\tdev_err(card->dev,\n"
+     "\t\t\t\"%s: snd_soc_get_pcm_runtime for %s failed!\\n\",\n"
+     "\t\t\t__func__, card->dai_link[0].name);\n"),
+    ("audio-kernel/asoc/kalama.c",
+     "\t\tdev_dbg(dev,\n"
+     "\t\t\t\"%s: snd_soc_get_pcm_runtime for %s failed!\\n\",\n"
+     "\t\t\t__func__, card->dai_link[0]);\n",
+     "\t\tdev_dbg(dev,\n"
+     "\t\t\t\"%s: snd_soc_get_pcm_runtime for %s failed!\\n\",\n"
+     "\t\t\t__func__, card->dai_link[0].name);\n"),
+    ("audio-kernel/asoc/kalama.c",
+     "\t\t\tdev_dbg(dev,\n"
+     "\t\t\t\"%s: snd_soc_get_pcm_runtime for %s failed!\\n\",\n"
+     "\t\t\t__func__, card->dai_link[ARRAY_SIZE(msm_rx_tx_cdc_dma_be_dai_links)]);\n",
+     "\t\t\tdev_dbg(dev,\n"
+     "\t\t\t\"%s: snd_soc_get_pcm_runtime for %s failed!\\n\",\n"
+     "\t\t\t__func__, card->dai_link[ARRAY_SIZE(msm_rx_tx_cdc_dma_be_dai_links)].name);\n"),
+    # Support legacy 5.15 qcom,{tx,va}-dmic-sample-rate DT properties in lpass-cdc macros when
+    # 6.x *-dmic-clk-div-factor is absent (9.6 MHz MCLK / sample_rate -> TX div 4, VA div 16).
+    ("audio-kernel/asoc/codecs/lpass-cdc/lpass-cdc-tx-macro.c",
+     "\tif (!of_find_property(pdev->dev.of_node, dmic_clk_div_factor, &prop_size)) {\n"
+     "\t\tdev_err(&pdev->dev,\n"
+     "\t\t\t\"%s: could not find div_clk_factor entry in dt\\n\",\n"
+     "\t\t\t__func__);\n"
+     "\t} else {",
+     "\tif (!of_find_property(pdev->dev.of_node, dmic_clk_div_factor, &prop_size)) {\n"
+     "\t\tu32 k618_rate = 0;\n"
+     "\t\tif (!of_property_read_u32(pdev->dev.of_node, \"qcom,tx-dmic-sample-rate\", &k618_rate) &&\n"
+     "\t\t    k618_rate && (9600000U % k618_rate == 0)) {\n"
+     "\t\t\tu32 k618_div = 9600000U / k618_rate;\n"
+     "\t\t\tfor (i = 0; i < MIC_PAIR_MAX; i++)\n"
+     "\t\t\t\tlpass_cdc_tx_macro_update_clk_div_factor(k618_div, tx_priv, i);\n"
+     "\t\t\tdev_info(&pdev->dev, \"k618: tx-dmic-sample-rate %u -> clk div %u\\n\",\n"
+     "\t\t\t\t k618_rate, k618_div);\n"
+     "\t\t} else {\n"
+     "\t\t\tdev_err(&pdev->dev,\n"
+     "\t\t\t\t\"%s: could not find div_clk_factor entry in dt\\n\",\n"
+     "\t\t\t\t__func__);\n"
+     "\t\t}\n"
+     "\t} else {"),
+    ("audio-kernel/asoc/codecs/lpass-cdc/lpass-cdc-va-macro.c",
+     "\tif (!of_find_property(pdev->dev.of_node, dmic_clk_div_factor, &prop_size)) {\n"
+     "\t\tdev_err(&pdev->dev,\n"
+     "\t\t\t\"%s: could not find clk_div_factor entry in dt\\n\",\n"
+     "\t\t\t__func__);\n"
+     "\t} else {",
+     "\tif (!of_find_property(pdev->dev.of_node, dmic_clk_div_factor, &prop_size)) {\n"
+     "\t\tu32 k618_rate = 0;\n"
+     "\t\tif (!of_property_read_u32(pdev->dev.of_node, \"qcom,va-dmic-sample-rate\", &k618_rate) &&\n"
+     "\t\t    k618_rate && (9600000U % k618_rate == 0)) {\n"
+     "\t\t\tu32 k618_div = 9600000U / k618_rate;\n"
+     "\t\t\tfor (i = 0; i < MIC_PAIR_MAX; i++)\n"
+     "\t\t\t\tlpass_cdc_va_macro_update_clk_div_factor(k618_div, va_priv, i, false);\n"
+     "\t\t\tdev_info(&pdev->dev, \"k618: va-dmic-sample-rate %u -> clk div %u\\n\",\n"
+     "\t\t\t\t k618_rate, k618_div);\n"
+     "\t\t} else {\n"
+     "\t\t\tdev_err(&pdev->dev,\n"
+     "\t\t\t\t\"%s: could not find clk_div_factor entry in dt\\n\",\n"
+     "\t\t\t\t__func__);\n"
+     "\t\t}\n"
+     "\t} else {"),
 
     # -----------------------------------------------------------------------------------------
     # 3. qcacld-3.0
@@ -6873,28 +7115,50 @@ EDITS += [
      "\tperisec_cnss_bt_hw_disable_check(pwr_data);\n"
      "\n"
      "\tif (pdev->dev.of_node) {\n"
-     "\t\tret = bt_power_populate_dt_pinfo(pdev);\n",
+     "\t\tret = bt_power_populate_dt_pinfo(pdev);\n"
+     "\t\tif (ret < 0) {\n"
+     "\t\t\tpr_err(\"%s, Failed to populate device tree info\\n\",\n"
+     "\t\t\t\t__func__);\n"
+     "\t\t\tgoto free_pdata;\n"
+     "\t\t}\n",
      """	perisec_cnss_bt_hw_disable_check(pwr_data);
 
-	/* Device compatibility. */
-	if (of_property_read_bool(pdev->dev.of_node, \"qcom,converged-dt\")) {
-		int k618_sw = of_get_named_gpio(pdev->dev.of_node, \"qcom,wlan-sw-ctrl-gpio\", 0);
-		int k618_val = k618_sw >= 0 ? gpio_get_value(k618_sw) : -1;
-		const char *k618_want = k618_val > 0 ? \"bt_qca6490\" : \"bt_kiwi\";
-		struct device_node *k618_child;
+	/* Device compatibility: restore parent of_node on deferred probe retry. */
+	{
+		struct device_node *k618_orig_node = pdev->dev.of_node;
+		struct device_node *k618_child = NULL;
 
-		for_each_available_child_of_node(pdev->dev.of_node, k618_child) {
-			if (!strcmp(k618_child->name, k618_want)) {
-				pr_info(\"%s: converged DT: %s (WLAN switch control %d)\\n\",
-					__func__, k618_want, k618_val);
-				pdev->dev.of_node = k618_child;
-				break;
+		if (of_property_read_bool(k618_orig_node, "qcom,converged-dt")) {
+			int k618_sw = of_get_named_gpio(k618_orig_node, "qcom,wlan-sw-ctrl-gpio", 0);
+			int k618_val = k618_sw >= 0 ? gpio_get_value(k618_sw) : -1;
+			const char *k618_want = k618_val > 0 ? "bt_qca6490" : "bt_kiwi";
+			struct device_node *k618_it;
+
+			for_each_available_child_of_node(k618_orig_node, k618_it) {
+				if (!strcmp(k618_it->name, k618_want)) {
+					pr_info("%s: converged DT: %s (WLAN switch control %d)\\n",
+						__func__, k618_want, k618_val);
+					k618_child = k618_it;
+					pdev->dev.of_node = k618_child;
+					break;
+				}
+			}
+		}
+
+		if (pdev->dev.of_node) {
+			ret = bt_power_populate_dt_pinfo(pdev);
+			if (ret < 0) {
+				if (k618_child) {
+					pdev->dev.of_node = k618_orig_node;
+					of_node_put(k618_child);
+				}
+				pr_err("%s, Failed to populate device tree info\\n",
+					__func__);
+				goto free_pdata;
 			}
 		}
 	}
-
 	if (pdev->dev.of_node) {
-		ret = bt_power_populate_dt_pinfo(pdev);
 """),
     ("bt-kernel/pwr/btpower.c",
      "int btpower_aop_mbox_init(struct platform_pwr_data *pdata)\n"
@@ -7245,6 +7509,30 @@ SWEEPS = [
 ]
 
 
+REQUIRED_STATE = [
+    ("wlan/platform/Kbuild", None, "KBUILD_CPPFLAGS += -DOPLUS_FEATURE_SOFTAP_DCS_SWITCH"),
+    ("wlan/qcacld-3.0/Kbuild", None, "KBUILD_CPPFLAGS += -DOPLUS_FEATURE_SOFTAP_DCS_SWITCH"),
+    ("wlan/qcacld-3.0/Kbuild", None, "KBUILD_CPPFLAGS += -DOPLUS_FEATURE_WIFI_VENDOR_FT"),
+    ("wlan/qcacld-3.0/components/cmn_services/policy_mgr/src/wlan_policy_mgr_ucfg.c",
+     "k618_wlan_supports_sbs()", None),
+    ("wlan/qcacld-3.0/components/mlme/core/src/wlan_mlme_main.c",
+     "edca_params->enable_edca_params = false;", None),
+    ("wlan/platform/cnss2/qmi.c", "bd_m3.elf", None),
+    ("wlan/platform/cnss2/debug.c", "#define DEFAULT_KERNEL_LOG_LEVEL\t\tINFO_LOG", None),
+    ("../../nxp/opensource/driver/nfc/i2c_drv.c",
+     "nfc_dev->nfc_vbat_monitor.irq_num > 0",
+     "gpio_is_valid(nfc_dev->nfc_vbat_monitor.irq_num)"),
+    ("video-driver-515/driver/vidc/inc/msm_vidc_internal.h", "\tu8 rg_data[];", "\tu8 rg_data[1];"),
+    ("eva-kernel-515/msm/eva/msm_cvp_buf.c", "files_lookup_fd_raw(files, fd) != file", None),
+    ("eva-kernel-515/msm/eva/cvp_hfi.c", 'ic->name = kstrdup("interconnects", GFP_KERNEL);', None),
+    ("audio-kernel/asoc/kalama.c", "card->dai_link[0].name", None),
+    ("audio-kernel/asoc/codecs/lpass-cdc/lpass-cdc-tx-macro.c", "qcom,tx-dmic-sample-rate", None),
+    ("audio-kernel/asoc/codecs/lpass-cdc/lpass-cdc-va-macro.c", "qcom,va-dmic-sample-rate", None),
+    ("synx-kernel/msm/synx/synx.c", "k_ioctl.id != SYNX_INITIALIZE_V3", None),
+    ("bt-kernel/pwr/btpower.c", "k618_orig_node", None),
+]
+
+
 def main(argv):
     root = argv[1].rstrip("/")
     done = 0
@@ -7289,7 +7577,21 @@ def main(argv):
         print(f"k618_tp_fix: {rel}")
         done += 1
     print(f"k618_tp_fix: {done} of {len(EDITS)} edits applied (the rest were already there)")
-    return 0
+    bad = 0
+    for rel, must_have, must_not_have in REQUIRED_STATE:
+        path = os.path.join(root, rel)
+        if not os.path.exists(path):
+            print(f"k618_tp_fix: ASSERT FAIL missing {rel}", file=sys.stderr)
+            bad += 1
+            continue
+        text = open(path, encoding="utf-8", errors="surrogateescape").read()
+        if must_have and must_have not in text:
+            print(f"k618_tp_fix: ASSERT FAIL {rel} missing {must_have!r}", file=sys.stderr)
+            bad += 1
+        if must_not_have and must_not_have in text:
+            print(f"k618_tp_fix: ASSERT FAIL {rel} still contains {must_not_have!r}", file=sys.stderr)
+            bad += 1
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
